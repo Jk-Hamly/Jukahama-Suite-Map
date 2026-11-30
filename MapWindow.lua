@@ -1,0 +1,1309 @@
+local addonName, ns = ...
+local Jukahama = Jukahama
+
+local L = Jukahama.L
+local Module = ns.module
+local Data, Tiles, Group, Search, Pins = ns.Data, ns.Tiles, ns.Group, ns.Search, ns.Pins
+local Legend, Coordinates, Markers, Quests = ns.Legend, ns.Coordinates, ns.Markers, ns.Quests
+local Gather, Debug = ns.Gather, ns.Debug
+local Places, HandyNotes, RareScanner, AddonDrawer = ns.Places, ns.HandyNotes, ns.RareScanner,
+  ns.AddonDrawer
+local Instance = ns.Instance
+
+local GetCursorPosition = GetCursorPosition
+local GetPlayerFacing = GetPlayerFacing
+local GetTime = GetTime
+local abs, max, min, atan2, sqrt = math.abs, math.max, math.min, math.atan2, math.sqrt
+
+-- Each wheel notch zooms by this factor, and the zoom glides there at this rate (per second, in
+-- the log of the zoom) until within ZOOM_SNAP of it.
+local ZOOM_STEP = 1.25
+local ZOOM_SPEED = 12
+local ZOOM_SNAP = 0.001
+-- The instance view (MapInstance.lua) zooms the same way.
+ns.ZOOM_STEP, ns.ZOOM_SPEED, ns.ZOOM_SNAP = ZOOM_STEP, ZOOM_SPEED, ZOOM_SNAP
+-- The map opens on the player at this level's resolution: level 1 is the minimap's.
+local OPEN_LEVEL = 1
+-- Yards of sea the view may show past the world's edges.
+local PAN_MARGIN = 2000
+-- A place found by search fills this share of the map's width or height.
+local PLACE_FILL = 0.8
+-- The player arrow and the zone under the cursor update this often (seconds).
+local TRACK_INTERVAL = 1 / 30
+-- The map's on/off settings, as round buttons below "Center on me"; icon is a Style.Atlases key.
+local TOGGLES = {
+  { key = "underground", label = L["Caves and mines"], icon = "CAVES_ICON" },
+}
+
+local window, mapFrame, renderer, arrow, arrowRing, seaTexture
+-- The facing the player arrow was last turned to.
+local shownFacing
+-- The pulses landing on a place picked in the search: the ring, its animation, the place (atlas
+-- yards) and how many pulses are left to play.
+local placePulse, placePulseAnimation, placePulseX, placePulseY
+local placePulsesLeft = 0
+-- The white highlight just inside the ring, blue while the pointer is on it; and the minimap's
+-- north pointer on the ring, aimed at where the player really is while the arrow is held on the
+-- map's edge.
+local ringHighlight, ringPointer
+-- How far the pointer's middle sits from the ring's (its base on the ring's inner edge).
+local pointerDistance = 0
+-- The pulse drawn in onto the arrow's ring (while the ring shows, and once as the map opens), and
+-- whether it is repeating (else it plays once).
+local pulse, pulseAnimation
+-- The ring's fades as it appears and goes (hidden once faded out).
+local ringFade, ringFadeOut
+local isPulseRepeating = false
+-- The camera: the atlas point at the view's centre, and the yards per window unit (the zoom).
+local camX, camY, yardsPerPixel, targetYardsPerPixel
+-- While zooming: the atlas point held under the cursor, and the cursor's offset from the centre.
+local zoomX, zoomY, zoomOffsetX, zoomOffsetY
+local minYardsPerPixel, maxYardsPerPixel
+-- While dragging: the cursor's last screen position. Where the last press began, and how far
+-- (pixels) the cursor may move before a press is a drag, not a click.
+local isDragging, dragX, dragY
+local pressX, pressY = 0, 0
+local CLICK_SLOP_PIXELS = 4
+local trackElapsed = 0
+-- The zone under the cursor at the last update, and its name.
+local shownAreaID, shownAreaName
+-- Frees the tiles once the map has been closed this long (seconds); reopening cancels it.
+local RELEASE_AFTER_CLOSE_SECONDS = 60
+local releaseTimer
+-- Reopening after the map stayed closed this long (seconds) centres it on the player again.
+local RECENTER_AFTER_CLOSE_SECONDS = 10
+local closedAt
+-- While following ("Center on me"), the camera closes this share of the distance to the player
+-- per second, and stops once within FOLLOW_SNAP_PIXELS of them.
+local FOLLOW_SPEED = 8
+local FOLLOW_SNAP_PIXELS = 0.1
+local isFollowing = false
+-- True while /juka debug-map has the debug panel on (this session only).
+local isDebugOn = false
+local centerButton
+-- True from the window showing until its first update finishes opening it (FinishOpening,
+-- defined further down).
+local isOpening = false
+local FinishOpening
+-- A spot another module asked the map to show (ShowAtlasPosition), until the camera goes there.
+local focusX, focusY, focusYardsPerPixel
+local ApplyFocus
+-- True while the player is in a cave and the map shows caves for it (autoUnderground); checked
+-- every CAVE_CHECK_INTERVAL seconds while the map is open.
+local isInCave = false
+-- The cave check's last two answers (the game's indoors flag, MapGen's caves at the player),
+-- reported in debug as either changes.
+local wasIndoors, wasCaveHere
+local CAVE_CHECK_INTERVAL = 0.5
+local caveElapsed = 0
+-- True while the map shows the instance view (MapInstance.lua) instead of the world map, and the
+-- world map's own controls (search, round buttons, coordinates), hidden meanwhile.
+local isInstanceMode = false
+local worldControls = {}
+-- True when the player went out to the world map from their instance's view (a right-click):
+-- the map stays on the world until it opens again or the player enters another instance. And
+-- whether the player was in an instance at the last check.
+local isWorldChosen, wasInInstance = false, false
+-- The dungeon entrance whose map was opened from the world map, and the way back out of the
+-- instance view (defined further down).
+local browsedEntrance
+local LeaveInstanceView
+local resortElapsed = 0
+local UpdateCaveView
+-- Seconds the map takes to fade while the player moves (fadeWhileMoving), and the check Blizzard's
+-- fader asks before fading: not while the cursor is over the map.
+local FADE_SECONDS = 0.5
+local fadePredicate
+
+-- Returns the view to draw: caves and mines when switched on, or while the player is in a cave
+-- and the map switches by itself; else the surface.
+local function GetView()
+  return (Module.db.underground or isInCave) and "subterranean" or "surface"
+end
+
+-- Keeps value within [low, high].
+local function Clamp(value, low, high)
+  return max(low, min(high, value))
+end
+
+-- Keeps the camera over the world, give or take PAN_MARGIN.
+local function ClampCamera()
+  local bounds = Data.bounds
+  camX = Clamp(camX, bounds[1] - PAN_MARGIN, bounds[3] + PAN_MARGIN)
+  camY = Clamp(camY, bounds[2] - PAN_MARGIN, bounds[4] + PAN_MARGIN)
+end
+
+-- Sizes the player arrow, and the gold ring round it on the map's edge so the ring's inside is
+-- playerRingSize percent of the arrow, and the ring's pointer (playerPointerSize percent). Ring,
+-- glow and arrow all share one middle.
+local function SizeArrow(size)
+  arrow:SetSize(size, size)
+  local ringSize = size * Module.db.playerRingSize / 100
+    / Jukahama.Style.Map.PLAYER_FINDER_INSIDE
+  arrowRing:SetSize(ringSize, ringSize)
+  local highlightSize = ringSize * Jukahama.Style.Map.PLAYER_FINDER_INSIDE
+  ringHighlight:SetSize(highlightSize, highlightSize)
+  local metrics = Jukahama.Style.Map
+  local pointerScale = ringSize * Module.db.playerPointerSize / 100
+  local pointerHeight = pointerScale * metrics.PLAYER_FINDER_POINTER_HEIGHT
+  ringPointer:SetSize(pointerScale * metrics.PLAYER_FINDER_POINTER_WIDTH, pointerHeight)
+  pointerDistance = highlightSize / 2 + pointerHeight / 2
+  pulse:SetSize(ringSize, ringSize)
+end
+
+-- Spaces repeating pulses pulseInterval seconds apart, each waiting out the rest of the interval;
+-- a single pulse starts at once. Each animation also waits for its own place within the pulse
+-- (animation.offset).
+local function ApplyPulseInterval()
+  local metrics = Jukahama.Style.Map
+  local delay = 0
+  if isPulseRepeating then
+    delay = math.max(0, Module.db.pulseInterval - metrics.PLAYER_PULSE_SECONDS)
+  end
+  for _, animation in ipairs({ pulseAnimation:GetAnimations() }) do
+    animation:SetStartDelay(delay + animation.offset)
+  end
+end
+
+-- Starts the pulse over: repeating (while the ring shows), or once, at once.
+local function StartPulse(isRepeating)
+  pulseAnimation:Stop()
+  isPulseRepeating = isRepeating
+  pulseAnimation:SetLooping(isRepeating and "REPEAT" or "NONE")
+  ApplyPulseInterval()
+  pulseAnimation:Play()
+end
+
+-- Turns the ring's inner highlight blue while the pointer is on the ring, white otherwise.
+local function SetRingHovered(isHovered)
+  ringHighlight:SetDesaturated(not isHovered)
+end
+
+-- The pointer came onto the ring: its highlight turns blue.
+local function OnRingEnter()
+  SetRingHovered(true)
+end
+
+-- The pointer left the ring: its highlight turns white again.
+local function OnRingLeave()
+  SetRingHovered(false)
+end
+
+-- The ring appeared: it pulses, unless the single pulse of the opening is still playing (which
+-- hands over as it ends). Its highlight starts white: a ring that went while hovered never saw
+-- the pointer leave.
+local function OnRingShown()
+  SetRingHovered(arrowRing:IsMouseOver())
+  if isPulseRepeating or not pulseAnimation:IsPlaying() then
+    StartPulse(true)
+  end
+end
+
+-- The ring went: its repeating pulses stop; a single pulse plays out.
+local function OnRingHidden()
+  if isPulseRepeating then
+    pulseAnimation:Stop()
+  end
+end
+
+-- The single pulse ended: the ring, if it shows, carries on pulsing.
+local function OnSinglePulseFinished()
+  if arrowRing:IsShown() then
+    StartPulse(true)
+  end
+end
+
+-- Returns the share of a pulse after which its fade-out starts: when its shrink (from
+-- PLAYER_PULSE_START_SCALE to the ring's size, easing out) brings its inside to
+-- PLAYER_PULSE_END_GAP of the ring's width beyond the ring's edge, just before it reaches it.
+local function GetPulseFadeStart()
+  local metrics = Jukahama.Style.Map
+  local startScale = metrics.PLAYER_PULSE_START_SCALE
+  local touchScale = (1 + metrics.PLAYER_PULSE_END_GAP) / metrics.PLAYER_FINDER_INSIDE
+  local progress = (startScale - touchScale) / (startScale - 1)
+  -- UNVERIFIED: that "OUT" smoothing eases quadratically (progress = 1 - (1 - t)^2); check the
+  -- fade starts as the pulse nears the ring.
+  return 1 - math.sqrt(1 - progress)
+end
+
+-- Creates the pulse on layer (the arrow's): a copy of the arrow's ring that shrinks onto it,
+-- fading in, and fades out from just before it reaches the ring, gone as it settles onto it. It
+-- is not part of the ring, so it can play once without it.
+local function CreatePulse(layer)
+  local metrics = Jukahama.Style.Map
+  pulse = layer:CreateTexture(nil, "ARTWORK")
+  pulse:SetTexture(Jukahama.Style.Textures.MINIMAP_FRAME)
+  pulse:SetTexCoord(unpack(metrics.PLAYER_FINDER_TEXCOORD))
+  pulse:SetPoint("CENTER", arrow)
+  -- Unseen between pulses: the animation shows it while it plays.
+  pulse:SetAlpha(0)
+  pulseAnimation = pulse:CreateAnimationGroup()
+  pulseAnimation:SetScript("OnFinished", OnSinglePulseFinished)
+  local seconds = metrics.PLAYER_PULSE_SECONDS
+  local fadeOutSeconds = seconds * (1 - GetPulseFadeStart())
+  local shrink = pulseAnimation:CreateAnimation("Scale")
+  shrink:SetScaleFrom(metrics.PLAYER_PULSE_START_SCALE, metrics.PLAYER_PULSE_START_SCALE)
+  shrink:SetScaleTo(1, 1)
+  shrink:SetDuration(seconds)
+  shrink:SetSmoothing("OUT")
+  shrink.offset = 0
+  local fadeIn = pulseAnimation:CreateAnimation("Alpha")
+  fadeIn:SetFromAlpha(0)
+  fadeIn:SetToAlpha(1)
+  fadeIn:SetDuration(seconds - fadeOutSeconds)
+  fadeIn.offset = 0
+  -- Ends fully clear, so the ring is never seen at its starting size as the pulse starts over.
+  local fadeOut = pulseAnimation:CreateAnimation("Alpha")
+  fadeOut:SetFromAlpha(1)
+  fadeOut:SetToAlpha(0)
+  fadeOut:SetDuration(fadeOutSeconds)
+  fadeOut.offset = seconds - fadeOutSeconds
+  arrowRing:SetScript("OnShow", OnRingShown)
+  arrowRing:SetScript("OnHide", OnRingHidden)
+end
+
+-- Places the player arrow (on the edge when off the map on show), or hides it where the player
+-- has no position on this map. The ring shows on the edge, and wherever the map is zoomed out so
+-- far that the arrow is easily missed.
+local function UpdateArrow()
+  local playerX, playerY = Data:GetUnitPosition("player")
+  local facing = GetPlayerFacing()
+  if not playerX or not facing then
+    arrow:Hide()
+    arrowRing:Hide()
+    pulse:Hide()
+    return
+  end
+  pulse:Show()
+  local width, height = mapFrame:GetSize()
+  local dx, dy = (playerX - camX) / yardsPerPixel, (playerY - camY) / yardsPerPixel
+  local isOnEdge = Group:PlaceUnitIcon(arrow, dx, dy, width, height)
+  -- On the edge the arrow sits on the line from the map's middle to the player, so the pointer
+  -- aims along it. Its art points up (north); a rotation turns it anticlockwise, and the map's
+  -- y grows downwards.
+  ringPointer:SetShown(isOnEdge)
+  if isOnEdge then
+    -- Round the ring to the player's side, turned to point out.
+    local length = sqrt(dx * dx + dy * dy)
+    ringPointer:SetPoint("CENTER", arrowRing, "CENTER", dx / length * pointerDistance,
+      -dy / length * pointerDistance)
+    ringPointer:SetRotation(atan2(-dx, -dy))
+  end
+  if isOnEdge or yardsPerPixel > Jukahama.Style.Map.PLAYER_RING_MIN_YARDS_PER_PIXEL then
+    if not arrowRing:IsShown() or ringFadeOut:IsPlaying() then
+      -- Appearing, or wanted back while fading out: fades in.
+      ringFadeOut:Stop()
+      arrowRing:Show()
+      ringFade:Restart()
+    end
+  elseif arrowRing:IsShown() and not ringFadeOut:IsPlaying() then
+    ringFade:Stop()
+    ringFadeOut:Restart()
+  end
+  shownFacing = facing
+  arrow:SetRotation(facing)
+end
+
+-- Turns the player arrow to the player's facing, when it changed: every frame while the map shows,
+-- so it turns as smoothly as the game runs.
+local function TurnArrow()
+  local facing = GetPlayerFacing()
+  if facing and facing ~= shownFacing and arrow:IsShown() then
+    shownFacing = facing
+    arrow:SetRotation(facing)
+  end
+end
+
+-- Places the player arrow and the group members for the current camera.
+local function UpdateUnits()
+  UpdateArrow()
+  local width, height = mapFrame:GetSize()
+  Group:Update(camX, camY, yardsPerPixel, width, height)
+end
+
+-- Keeps the search's pulses on their place as the map pans and zooms.
+local function PlacePlacePulse()
+  if placePulsesLeft == 0 then
+    return
+  end
+  local width, height = mapFrame:GetSize()
+  placePulse:SetPoint("CENTER", mapFrame, "TOPLEFT",
+    width / 2 + (placePulseX - camX) / yardsPerPixel,
+    -(height / 2 + (placePulseY - camY) / yardsPerPixel))
+end
+
+-- One pulse landed on the searched place: the next one starts, until all have played.
+local function OnPlacePulseFinished()
+  placePulsesLeft = placePulsesLeft - 1
+  if placePulsesLeft > 0 then
+    placePulseAnimation:Play()
+  end
+end
+
+-- Stops the search's pulses (the map closed, or another place was picked).
+local function StopPlacePulses()
+  placePulsesLeft = 0
+  placePulseAnimation:Stop()
+  placePulse:SetAlpha(0)
+end
+
+-- Creates the search's pulse on layer (the arrow's): the player ring's art, shrinking onto its
+-- place and fading out as it lands. Unseen until a place is picked.
+local function CreatePlacePulse(layer)
+  local metrics = Jukahama.Style.Map
+  placePulse = layer:CreateTexture(nil, "ARTWORK")
+  placePulse:SetTexture(Jukahama.Style.Textures.MINIMAP_FRAME)
+  placePulse:SetTexCoord(unpack(metrics.PLAYER_FINDER_TEXCOORD))
+  placePulse:SetSize(metrics.PLACE_PULSE_SIZE, metrics.PLACE_PULSE_SIZE)
+  placePulse:SetAlpha(0)
+  placePulseAnimation = placePulse:CreateAnimationGroup()
+  placePulseAnimation:SetScript("OnFinished", OnPlacePulseFinished)
+  local seconds = metrics.PLAYER_PULSE_SECONDS
+  local fadeOutSeconds = seconds * metrics.PLACE_PULSE_FADE_OUT
+  local shrink = placePulseAnimation:CreateAnimation("Scale")
+  shrink:SetScaleFrom(metrics.PLAYER_PULSE_START_SCALE, metrics.PLAYER_PULSE_START_SCALE)
+  shrink:SetScaleTo(1, 1)
+  shrink:SetDuration(seconds)
+  shrink:SetSmoothing("OUT")
+  local fadeIn = placePulseAnimation:CreateAnimation("Alpha")
+  fadeIn:SetFromAlpha(0)
+  fadeIn:SetToAlpha(1)
+  fadeIn:SetDuration(seconds - fadeOutSeconds)
+  local fadeOut = placePulseAnimation:CreateAnimation("Alpha")
+  fadeOut:SetFromAlpha(1)
+  fadeOut:SetToAlpha(0)
+  fadeOut:SetDuration(fadeOutSeconds)
+  fadeOut:SetStartDelay(seconds - fadeOutSeconds)
+end
+
+-- Redraws the tiles, gathering nodes, HandyNotes' and RareScanner's icons, the townsfolk and
+-- dungeons, the game's places, other addons' icons, the arrow and the group for the current
+-- camera. The layers share one frame budget, tiles first; what does not fit carries on next
+-- frame.
+local function Redraw()
+  ClampCamera()
+  local width, height = mapFrame:GetSize()
+  local deadline = debugprofilestop() + Jukahama.Style.Map.FRAME_BUDGET_MS
+  Tiles:Draw(renderer, camX, camY, yardsPerPixel, GetView(), width, height, deadline)
+  Gather:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  HandyNotes:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  RareScanner:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  Places:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  Legend:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  Markers:Draw(camX, camY, yardsPerPixel, width, height)
+  Quests:Draw(camX, camY, yardsPerPixel, width, height)
+  Pins:Draw(camX, camY, yardsPerPixel, width, height, deadline)
+  UpdateUnits()
+  PlacePlacePulse()
+  Debug:Update(yardsPerPixel, Tiles:GetDrawnLevel(renderer))
+end
+
+-- Darkens the water behind the tiles in the cave view, by as much as MapGen darkens its surface
+-- tiles there, so places without a surface tile (the open sea) match the rest.
+local function UpdateSeaDim()
+  local dim = 1
+  if GetView() == "subterranean" then
+    for _, step in ipairs(Data.maps[1].views.subterranean) do
+      if step.layer == "surface" then
+        dim = step.dim or 1
+      end
+    end
+  end
+  seaTexture:SetVertexColor(dim, dim, dim)
+end
+
+-- Redraws the map for a new view: the surface kept and dimmed for it, the caves added or dropped,
+-- and the water darkened to match.
+local function ShowView()
+  UpdateSeaDim()
+  Tiles:SetView(renderer, GetView())
+  Redraw()
+end
+
+-- Switches to the cave view while the player is in a cave, and back as they leave
+-- (autoUnderground): indoors, where MapGen's cave layer has caves. The manual setting stays.
+function UpdateCaveView()
+  local inCave = false
+  if Module.db.autoUnderground then
+    local isIndoors = IsIndoors()
+    local playerX, playerY = Data:GetUnitPosition("player")
+    local isCaveHere = playerX ~= nil and Data:IsCaveAt(playerX, playerY)
+    inCave = isIndoors and isCaveHere
+    -- Says which half decided, as either changes, so a cave the switch misses can be told apart.
+    if isIndoors ~= wasIndoors or isCaveHere ~= wasCaveHere then
+      wasIndoors, wasCaveHere = isIndoors, isCaveHere
+      Jukahama:Debug(("Map: cave check: indoors %s, cave here %s"):format(tostring(isIndoors),
+        tostring(isCaveHere)))
+    end
+  end
+  if inCave == isInCave then
+    return
+  end
+  isInCave = inCave
+  if not Module.db.underground then
+    ShowView()
+  end
+end
+
+-- Returns the cursor's offset from the map's centre, in window units.
+local function GetCursorOffset()
+  local x, y = GetCursorPosition()
+  local scale = mapFrame:GetEffectiveScale()
+  local width, height = mapFrame:GetSize()
+  return x / scale - mapFrame:GetLeft() - width / 2, mapFrame:GetTop() - y / scale - height / 2
+end
+
+-- Shows the zone under the cursor and the player's and cursor's coordinates at the bottom
+-- left.
+local function UpdateHoverInfo()
+  local cursorX, cursorY, areaID, map
+  if mapFrame:IsMouseOver() then
+    local offsetX, offsetY = GetCursorOffset()
+    cursorX, cursorY = camX + offsetX * yardsPerPixel, camY + offsetY * yardsPerPixel
+    areaID, map = Data:GetAreaAt(cursorX, cursorY)
+  end
+  -- Only a new zone builds a new name.
+  if areaID ~= shownAreaID then
+    shownAreaID = areaID
+    shownAreaName = areaID and Data:GetAreaName(map, areaID, L["%s, %s"]) or nil
+  end
+  Coordinates:Update(cursorX, cursorY, shownAreaName)
+end
+
+-- Shows a toggle button's state: its icon in full colour when on, greyed and dimmed when off.
+local function ShowToggleState(button, isOn)
+  local brightness = isOn and 1 or Jukahama.Style.Map.OFF_ICON_BRIGHTNESS
+  button.icon:SetDesaturated(not isOn)
+  button.icon:SetVertexColor(brightness, brightness, brightness)
+end
+
+-- Starts or stops keeping the player in the middle of the map; "Center on me" shows which.
+local function SetFollowing(isOn)
+  isFollowing = isOn
+  if centerButton then
+    ShowToggleState(centerButton, isOn)
+  end
+end
+
+-- While following, glides the camera towards the player; true when it moved.
+local function FollowPlayer(elapsed)
+  local playerX, playerY = Data:GetUnitPosition("player")
+  if not playerX then
+    return false
+  end
+  local dx, dy = playerX - camX, playerY - camY
+  -- Close enough: standing still redraws nothing.
+  local snap = FOLLOW_SNAP_PIXELS * yardsPerPixel
+  if abs(dx) <= snap and abs(dy) <= snap then
+    return false
+  end
+  local step = min(1, elapsed * FOLLOW_SPEED)
+  camX, camY = camX + dx * step, camY + dy * step
+  return true
+end
+
+-- Switches between the world map and the instance view (in a dungeon or raid with a floor map):
+-- shows one and hides the other, with the world map's controls and anything left open over them.
+local function SetInstanceMode(isOn)
+  if isOn == isInstanceMode then
+    return
+  end
+  isInstanceMode = isOn
+  Jukahama.Style:ClosePopupsIn(mapFrame)
+  for _, control in ipairs(worldControls) do
+    control:SetShown(not isOn)
+  end
+  if isOn then
+    Instance:Show()
+  else
+    Instance:Hide()
+    Redraw()
+  end
+end
+
+-- Pans with a drag, glides the zoom, follows the player, and keeps the arrow and zone name
+-- current. In the instance view, pans and zooms it, and goes back to the world map as the player
+-- leaves the instance.
+local function OnMapUpdate(_, elapsed)
+  if isOpening then
+    isOpening = false
+    FinishOpening()
+  end
+  caveElapsed = caveElapsed + elapsed
+  if isInstanceMode then
+    Instance:Update(elapsed)
+    if caveElapsed >= CAVE_CHECK_INTERVAL then
+      caveElapsed = 0
+      if Instance:IsBrowsing() then
+        -- A dungeon opened from the world map stays until a right-click.
+        wasInInstance = Instance:IsAvailable()
+      elseif not Instance:IsAvailable() then
+        -- The player left their instance: back on the world map.
+        wasInInstance = false
+        SetInstanceMode(false)
+      end
+    end
+    return
+  end
+  local isMoved = false
+  if isDragging then
+    local x, y = GetCursorPosition()
+    if x ~= dragX or y ~= dragY then
+      local scale = mapFrame:GetEffectiveScale()
+      -- Screen y grows up; atlas y grows south.
+      camX = camX - (x - dragX) / scale * yardsPerPixel
+      camY = camY + (y - dragY) / scale * yardsPerPixel
+      dragX, dragY = x, y
+      isMoved = true
+    end
+  elseif yardsPerPixel ~= targetYardsPerPixel then
+    local step = min(1, elapsed * ZOOM_SPEED)
+    yardsPerPixel = yardsPerPixel * (targetYardsPerPixel / yardsPerPixel) ^ step
+    if abs(yardsPerPixel / targetYardsPerPixel - 1) < ZOOM_SNAP then
+      yardsPerPixel = targetYardsPerPixel
+    end
+    -- While following, the zoom keeps the player in the middle instead of the cursor's point.
+    if not isFollowing then
+      camX = zoomX - zoomOffsetX * yardsPerPixel
+      camY = zoomY - zoomOffsetY * yardsPerPixel
+    end
+    isMoved = true
+  end
+  if isFollowing and not isDragging and FollowPlayer(elapsed) then
+    isMoved = true
+  end
+  if isMoved or Tiles:IsPending(renderer) or Pins:IsPending() or Legend:IsPending()
+      or Gather:IsPending() or Places:IsPending() or HandyNotes:IsPending()
+      or RareScanner:IsPending() then
+    Redraw()
+  end
+  -- The arrow turns every frame, at the game's frame rate; its place follows at TRACK_INTERVAL.
+  TurnArrow()
+  trackElapsed = trackElapsed + elapsed
+  if trackElapsed >= TRACK_INTERVAL then
+    trackElapsed = 0
+    if not isMoved then
+      UpdateUnits()
+    end
+    UpdateHoverInfo()
+    Group:UpdateTooltip(mapFrame)
+  end
+  if caveElapsed >= CAVE_CHECK_INTERVAL then
+    caveElapsed = 0
+    UpdateCaveView()
+    -- Into a dungeon or raid with the map open: its instance view, unless the player went out to
+    -- the world map from it (until they enter another).
+    local isInInstance = Instance:IsAvailable()
+    if isInInstance and not wasInInstance then
+      isWorldChosen = false
+    end
+    wasInInstance = isInInstance
+    if isInInstance and not isWorldChosen then
+      SetInstanceMode(true)
+    end
+  end
+  -- The search's suggestions stay sorted nearest first as the player moves.
+  resortElapsed = resortElapsed + elapsed
+  if resortElapsed >= Jukahama.Style.Map.SEARCH_RESORT_SECONDS then
+    resortElapsed = 0
+    Search:Resort()
+  end
+end
+
+-- Starts a zoom step towards or away from the point under the cursor.
+local function OnMapWheel(_, delta)
+  local factor = delta > 0 and 1 / ZOOM_STEP or ZOOM_STEP
+  targetYardsPerPixel = Clamp(targetYardsPerPixel * factor, minYardsPerPixel, maxYardsPerPixel)
+  zoomOffsetX, zoomOffsetY = GetCursorOffset()
+  zoomX = camX + zoomOffsetX * yardsPerPixel
+  zoomY = camY + zoomOffsetY * yardsPerPixel
+end
+
+-- Starts a pan; a drag ends any zoom glide where it is, and stops following the player. A
+-- Shift-click drops a pin instead.
+local function OnMapMouseDown(_, button)
+  pressX, pressY = GetCursorPosition()
+  if button == "LeftButton" and IsShiftKeyDown() then
+    local offsetX, offsetY = GetCursorOffset()
+    Markers:AddPinAt(camX + offsetX * yardsPerPixel, camY + offsetY * yardsPerPixel)
+  elseif button == "LeftButton" then
+    SetFollowing(false)
+    isDragging = true
+    dragX, dragY = GetCursorPosition()
+    targetYardsPerPixel = yardsPerPixel
+  end
+end
+
+-- True when the cursor is within the player ring's circle round the arrow (ring or not).
+local function IsCursorOnPlayer()
+  if not arrow:IsShown() then
+    return false
+  end
+  local centerX, centerY = arrow:GetCenter()
+  if not centerX then
+    return false
+  end
+  local x, y = GetCursorPosition()
+  local scale = arrow:GetEffectiveScale()
+  local radius = arrowRing:GetWidth() / 2
+  local dx, dy = x / scale - centerX, y / scale - centerY
+  return dx * dx + dy * dy <= radius * radius
+end
+
+-- Ends a pan. A plain click (no drag) round the player arrow, inside the circle its ring would
+-- fill, centres the map on the player and keeps following them, like clicking the ring; the
+-- circle shows nothing (CLAUDE.md section 6 exception).
+local function OnMapMouseUp(_, button)
+  if button ~= "LeftButton" then
+    return
+  end
+  isDragging = false
+  local x, y = GetCursorPosition()
+  local slop = CLICK_SLOP_PIXELS * mapFrame:GetEffectiveScale()
+  if not IsShiftKeyDown() and abs(x - pressX) <= slop and abs(y - pressY) <= slop
+      and IsCursorOnPlayer() then
+    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    SetFollowing(true)
+  end
+end
+
+-- Lets the zoom go out until the whole world fits the map, and redraws for the new size.
+local function OnMapSizeChanged()
+  local width, height = mapFrame:GetSize()
+  if width <= 0 or height <= 0 then
+    return
+  end
+  local bounds = Data.bounds
+  maxYardsPerPixel = max((bounds[3] - bounds[1]) / width, (bounds[4] - bounds[2]) / height)
+  if yardsPerPixel then
+    yardsPerPixel = Clamp(yardsPerPixel, minYardsPerPixel, maxYardsPerPixel)
+    targetYardsPerPixel = Clamp(targetYardsPerPixel, minYardsPerPixel, maxYardsPerPixel)
+    Redraw()
+  end
+end
+
+-- Moves the camera onto the player; false where the map has no position for them.
+local function MoveToPlayer()
+  local playerX, playerY = Data:GetUnitPosition("player")
+  if not playerX then
+    Jukahama:Debug("Map: no player position here (instances are not on this map)")
+    return false
+  end
+  camX, camY = playerX, playerY
+  targetYardsPerPixel = yardsPerPixel
+  return true
+end
+
+-- Centres the view on a place found by search (or a port's destination) and glides the zoom
+-- until the place fits; a townsfolk or dungeon found shows whatever the legend says.
+local function ShowPlace(place)
+  if place.node then
+    Places:Focus(place.node)
+  end
+  SetFollowing(false)
+  local width, height = mapFrame:GetSize()
+  camX, camY = place.x, place.y
+  zoomX, zoomY, zoomOffsetX, zoomOffsetY = camX, camY, 0, 0
+  targetYardsPerPixel = Clamp(max(place.width / width, place.height / height) / PLACE_FILL,
+    minYardsPerPixel, maxYardsPerPixel)
+  Redraw()
+end
+
+-- A place picked in the search (Enter or a click): shows it, and lands PLACE_PULSE_COUNT pulses
+-- on it so the eye finds it.
+local function ShowSearchedPlace(place)
+  StopPlacePulses()
+  placePulseX, placePulseY = place.x, place.y
+  placePulsesLeft = Jukahama.Style.Map.PLACE_PULSE_COUNT
+  ShowPlace(place)
+  placePulseAnimation:Play()
+end
+
+-- "Center on me": starts following the player (the camera glides there and keeps them in the
+-- middle), or stops.
+local function OnCenterClick()
+  SetFollowing(not isFollowing)
+end
+
+-- A click on the player arrow's ring, shown while the player is off the map on show: follows the
+-- player, as "Center on me" does, so the camera glides there.
+local function OnArrowRingClick()
+  C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+  SetFollowing(true)
+end
+
+-- Lets Blizzard's fader, the one its world map uses, fade the map while the player moves
+-- (fadeWhileMoving), or stops it and restores full opacity.
+local function ApplyFade()
+  local db = Module.db
+  if db.fadeWhileMoving and window:IsShown() then
+    PlayerMovementFrameFader.AddDeferredFrame(window, db.fadeOpacity / 100, 1, FADE_SECONDS,
+      fadePredicate)
+  else
+    PlayerMovementFrameFader.RemoveFrame(window)
+  end
+end
+
+-- Moves the camera onto the spot ShowAtlasPosition asked for, at its zoom. The caller redraws.
+function ApplyFocus()
+  if not focusX then
+    return
+  end
+  SetFollowing(false)
+  camX, camY = focusX, focusY
+  yardsPerPixel = Clamp(focusYardsPerPixel, minYardsPerPixel, maxYardsPerPixel)
+  targetYardsPerPixel = yardsPerPixel
+  focusX = nil
+end
+
+-- Finishes opening the map on its first update. The first opening shows the player close up,
+-- or the whole world. Later ones keep the last view, unless the map stayed closed longer than
+-- RECENTER_AFTER_CLOSE_SECONDS: then it opens on the player at the same zoom. With followOnOpen,
+-- every opening centres on the player and follows them.
+function FinishOpening()
+  local start = debugprofilestop()
+  -- One pulse as the map opens, to show where the player is; a ring still showing from the last
+  -- opening fades in again with the map.
+  StartPulse(false)
+  if arrowRing:IsShown() then
+    ringFade:Restart()
+  end
+  Group.UpdateRoster()
+  Pins:Refresh()
+  HandyNotes:Refresh()
+  AddonDrawer:Borrow()
+  Markers:SetActive(true)
+  Quests:SetActive(true)
+  ApplyFade()
+  if not yardsPerPixel then
+    OnMapSizeChanged()
+    local bounds = Data.bounds
+    camX, camY = (bounds[1] + bounds[3]) / 2, (bounds[2] + bounds[4]) / 2
+    yardsPerPixel = Data.maps[1].levels[OPEN_LEVEL].ypp
+    targetYardsPerPixel = yardsPerPixel
+    if not MoveToPlayer() then
+      yardsPerPixel, targetYardsPerPixel = maxYardsPerPixel, maxYardsPerPixel
+    end
+  elseif closedAt and GetTime() - closedAt > RECENTER_AFTER_CLOSE_SECONDS then
+    MoveToPlayer()
+  end
+  if Module.db.followOnOpen and MoveToPlayer() then
+    SetFollowing(true)
+  end
+  -- A spot another module asked for (ShowAtlasPosition) wins over all of these.
+  ApplyFocus()
+  -- In a dungeon or raid the map opens on its instance view; the world map is drawn as the
+  -- player leaves it.
+  local isInInstance = Instance:IsAvailable()
+  isWorldChosen, wasInInstance = false, isInInstance
+  SetInstanceMode(isInInstance)
+  if isInInstance then
+    Instance:Show()
+  else
+    -- After the camera exists: a switch of view redraws.
+    UpdateCaveView()
+    Redraw()
+  end
+  -- Other addons' icons appear now, not in the opening: see Pins:SetShown.
+  Pins:SetShown(true)
+  Jukahama:Debug(("Map: finished opening on its first update in %.1f ms"):format(
+    debugprofilestop() - start))
+end
+
+-- Opening does next to nothing, so the map opens within 0.1 ms: the tiles kept from the last
+-- view are still in place, and everything else (FinishOpening) runs on the map's first update,
+-- before the frame is drawn.
+local function OnWindowShow()
+  if releaseTimer then
+    releaseTimer:Cancel()
+    releaseTimer = nil
+  end
+  Module:RegisterEvent("GROUP_ROSTER_UPDATE", Group.UpdateRoster)
+  isOpening = true
+end
+
+-- Frees the tiles of a map that has stayed closed.
+local function ReleaseClosedTiles()
+  releaseTimer = nil
+  Tiles:Clear(renderer)
+end
+
+-- Drops a pan in progress. The tiles stay for a while, so reopening soon after makes no
+-- textures, then are freed.
+local function OnWindowHide()
+  Module:UnregisterEvent("GROUP_ROSTER_UPDATE")
+  StopPlacePulses()
+  Group:HideTooltip(mapFrame)
+  -- The legend, drawer and dropdown menus close with the window (Style:CreateWindow); the
+  -- search's suggestions are not a panel of their own.
+  Search:Close()
+  isDragging = false
+  Instance:StopDrag()
+  shownAreaID, shownAreaName = nil, nil
+  closedAt = GetTime()
+  Pins:SetShown(false)
+  Markers:SetActive(false)
+  Quests:SetActive(false)
+  AddonDrawer:Return()
+  ApplyFade()
+  releaseTimer = C_Timer.NewTimer(RELEASE_AFTER_CLOSE_SECONDS, ReleaseClosedTiles)
+end
+
+
+-- Names a round button, and a toggle's state, in a tooltip; the icons carry no text.
+local function OnRoundButtonEnter(button)
+  GameTooltip:SetOwner(button, "ANCHOR_LEFT")
+  GameTooltip:SetText(button.label)
+  if button.key then
+    GameTooltip:AddLine(Module.db[button.key] and L["On"] or L["Off"], 1, 1, 1)
+  end
+  GameTooltip:Show()
+end
+
+-- Hides a round button's tooltip.
+local function OnRoundButtonLeave(button)
+  if GameTooltip:IsOwned(button) then
+    GameTooltip:Hide()
+  end
+end
+
+-- Flips a toggle button's setting.
+local function OnToggleClick(button)
+  Module:SetMapSetting(button.key, not Module.db[button.key])
+  OnRoundButtonEnter(button)
+end
+
+-- Returns the offset (map pixels) of a round button's top that puts the middle of its ring on
+-- the middle of the search box, so the corner's controls line up across the top of the map.
+local function GetTopButtonOffset()
+  local Style = Jukahama.Style
+  local searchMiddle = Style.Map.EDGE_OFFSET + Style.Map.SEARCH_PADDING
+    + Style.Toolbar.SEARCH_HEIGHT / 2
+  local metrics = Style.Minimap
+  local ringMiddle = metrics.RING_CENTER_Y * metrics.BORDER_SIZE / metrics.RING_TEXELS
+  return searchMiddle - ringMiddle * Style.Map.BUTTON_SCALE
+end
+
+-- Creates one round button below previous (or in the map's top-right corner, level with the
+-- search box). All share one right edge, so they stand in a column.
+local function CreateRoundButton(icon, label, previous)
+  local Style = Jukahama.Style
+  local button = Style:CreateRoundButton(mapFrame, icon)
+  -- Scaled, so the round art keeps its fit; offsets are in the button's own scaled units.
+  local scale = Style.Map.BUTTON_SCALE
+  button:SetScale(scale)
+  if previous then
+    button:SetPoint("TOP", previous, "BOTTOM", 0, -Style.Layout.SPACING / scale)
+  else
+    button:SetPoint("TOPRIGHT", -Style.Map.EDGE_OFFSET / scale, -GetTopButtonOffset() / scale)
+  end
+  -- Above the tile canvases and the player overlay.
+  button:SetFrameLevel(mapFrame:GetFrameLevel() + Style.Map.FRAME_LEVELS.CONTROLS)
+  button.label = label
+  button:SetScript("OnEnter", OnRoundButtonEnter)
+  button:SetScript("OnLeave", OnRoundButtonLeave)
+  return button
+end
+
+-- Returns the game's zone map (uiMapID) at the middle of the map, else (over the sea, or before
+-- the first opening has placed the camera) the player's own; nil where there is neither.
+local function GetShownZoneMap()
+  local uiMapID
+  if camX then
+    local mapID, north, west = Data:GetAtlasWorldPosition(camX, camY)
+    uiMapID = mapID and Data:GetZoneMapPosition(mapID, north, west)
+  end
+  return uiMapID or C_Map.GetBestMapForUnit("player")
+end
+
+-- Creates the round buttons down the map's top-right corner (centre on the player, a toggle per
+-- map setting, the drawer of other addons' map buttons), and the filter's (the legend) at the
+-- foot of the same column, clear of the window's resize grip.
+local function CreateMapButtons()
+  local atlases = Jukahama.Style.Atlases
+  local previous = CreateRoundButton(atlases.CENTER_ICON, L["Center on me"])
+  worldControls[#worldControls + 1] = previous
+  previous:SetScript("OnClick", OnCenterClick)
+  centerButton = previous
+  ShowToggleState(centerButton, isFollowing)
+  window.toggles = {}
+  for _, toggle in ipairs(TOGGLES) do
+    local button = CreateRoundButton(atlases[toggle.icon], toggle.label, previous)
+    button.key = toggle.key
+    button:SetScript("OnClick", OnToggleClick)
+    window.toggles[toggle.key] = button
+    worldControls[#worldControls + 1] = button
+    previous = button
+  end
+  worldControls[#worldControls + 1] = AddonDrawer:Create(mapFrame, previous, CreateRoundButton,
+    GetShownZoneMap)
+  -- The filter (the legend) in the same column at the bottom, raised clear of the window's
+  -- resize grip.
+  local Style = Jukahama.Style
+  local scale = Style.Map.BUTTON_SCALE
+  local legend = CreateRoundButton(atlases.LEGEND_ICON, L["Filter"])
+  legend:ClearAllPoints()
+  legend:SetPoint("BOTTOMRIGHT", -Style.Map.EDGE_OFFSET / scale,
+    -Style.Window.GRIP_CLEAR_OFFSET_X / scale)
+  legend:SetScript("OnClick", function()
+    Legend:TogglePanel()
+  end)
+  Legend:Create(mapFrame, legend)
+  worldControls[#worldControls + 1] = legend
+end
+
+-- The debug panel forced a level (nil: the zoom picks it again): redraw with it.
+local function OnDebugLevelChosen(level)
+  Tiles:SetForcedLevel(renderer, level)
+  if window:IsShown() then
+    Redraw()
+  end
+end
+
+-- The player dragged the window: from now on it opens where it was left.
+local function OnTitleDragStop()
+  Module.db.layout.wasDragged = true
+end
+
+-- Puts the window back in the middle of the screen unless the player dragged it somewhere.
+local function CentreUnlessDragged()
+  local layout = Module.db.layout
+  if layout.wasDragged then
+    return
+  end
+  layout.point, layout.relativePoint, layout.x, layout.y = "CENTER", "CENTER", 0, 0
+  Jukahama.Movers:Apply(window)
+end
+
+-- Builds the map window on first open.
+local function CreateMapWindow()
+  local Style = Jukahama.Style
+  local metrics = Style.Window
+  -- No portrait, and so no strip under the title bar: the map gets that room (CLAUDE.md
+  -- section 6). The title bar still drags the window.
+  window = Style:CreateWindow("Jukahama_MapFrame", L["World Map"], nil, "MAP")
+  window:SetResizeBounds(metrics.MIN_WIDTH, metrics.MIN_HEIGHT, metrics.MAX_WIDTH,
+    metrics.MAX_HEIGHT)
+  Module.window = window
+
+  -- The map runs up to the window's border on every side.
+  Style:FillInset(window)
+  mapFrame = window.content
+  mapFrame:SetClipsChildren(true)
+  seaTexture = mapFrame:CreateTexture(nil, "BACKGROUND")
+  seaTexture:SetAllPoints()
+  seaTexture:SetColorTexture(unpack(Style.Map.SEA_COLOR))
+  UpdateSeaDim()
+  renderer = Tiles:Create(mapFrame, true)
+  Gather:Create(mapFrame)
+  HandyNotes:Create(mapFrame)
+  RareScanner:Create(mapFrame)
+  Places:Create(mapFrame)
+  minYardsPerPixel = Data.finestYardsPerPixel
+  Pins:Create(mapFrame)
+
+  -- Above every tile canvas and other addons' icons.
+  local overlay = CreateFrame("Frame", nil, mapFrame)
+  overlay:SetAllPoints()
+  overlay:SetFrameLevel(mapFrame:GetFrameLevel() + Style.Map.FRAME_LEVELS.PLAYER)
+  Group:Create(overlay)
+  -- Above the group's blips.
+  arrow = overlay:CreateTexture(nil, "OVERLAY", nil, 1)
+  arrow:SetTexture(Style.Textures.PLAYER_ARROW)
+  -- The ring round the arrow on the map's edge; clicking it centres the map on the player.
+  arrowRing = CreateFrame("Button", nil, overlay)
+  arrowRing:SetPoint("CENTER", arrow)
+  arrowRing:SetScript("OnClick", OnArrowRingClick)
+  -- The ring, cropped to its round art and filling the button so it centres on the arrow, and
+  -- beneath it the highlight filling its clear inside: white, blue under the pointer (the ring's
+  -- hover highlight, the same shape, on the same middle).
+  local ring = arrowRing:CreateTexture(nil, "OVERLAY")
+  ring:SetTexture(Style.Textures.MINIMAP_FRAME)
+  ring:SetTexCoord(unpack(Style.Map.PLAYER_FINDER_TEXCOORD))
+  ring:SetAllPoints()
+  ringHighlight = arrowRing:CreateTexture(nil, "OVERLAY", nil, -1)
+  ringHighlight:SetAtlas(Style.Map.PLAYER_FINDER_HIGHLIGHT_ATLAS)
+  ringHighlight:SetPoint("CENTER")
+  ringPointer = arrowRing:CreateTexture(nil, "OVERLAY", nil, 1)
+  ringPointer:SetTexture(Style.Textures.MINIMAP_FRAME)
+  ringPointer:SetTexCoord(unpack(Style.Map.PLAYER_FINDER_POINTER_TEXCOORD))
+  ringPointer:Hide()
+  SetRingHovered(false)
+  arrowRing:SetScript("OnEnter", OnRingEnter)
+  arrowRing:SetScript("OnLeave", OnRingLeave)
+  arrowRing:Hide()
+  CreatePulse(overlay)
+  CreatePlacePulse(overlay)
+  -- The ring fades in rather than popping up.
+  ringFade = arrowRing:CreateAnimationGroup()
+  ringFade:SetToFinalAlpha(true)
+  local fadeIn = ringFade:CreateAnimation("Alpha")
+  fadeIn:SetFromAlpha(0)
+  fadeIn:SetToAlpha(1)
+  fadeIn:SetDuration(Style.Map.PLAYER_RING_FADE_SECONDS)
+  -- And fades out as it goes, hiding once clear.
+  ringFadeOut = arrowRing:CreateAnimationGroup()
+  ringFadeOut:SetToFinalAlpha(true)
+  local fadeOut = ringFadeOut:CreateAnimation("Alpha")
+  fadeOut:SetFromAlpha(1)
+  fadeOut:SetToAlpha(0)
+  fadeOut:SetDuration(Style.Map.PLAYER_RING_FADE_SECONDS)
+  ringFadeOut:SetScript("OnFinished", function()
+    arrowRing:Hide()
+  end)
+  SizeArrow(Module.db.iconSizes.player)
+  -- The search lists townsfolk nearest the player first; where the player has no spot on this
+  -- map (an instance), nearest the map's middle.
+  worldControls[#worldControls + 1] = Search:Create(mapFrame, ShowSearchedPlace, function()
+    local playerX, playerY = Data:GetUnitPosition("player")
+    if playerX then
+      return playerX, playerY, true
+    end
+    return camX, camY, false
+  end)
+
+  mapFrame:EnableMouse(true)
+  mapFrame:EnableMouseWheel(true)
+  mapFrame:SetScript("OnMouseDown", OnMapMouseDown)
+  mapFrame:SetScript("OnMouseUp", OnMapMouseUp)
+  mapFrame:SetScript("OnMouseWheel", OnMapWheel)
+  mapFrame:SetScript("OnUpdate", OnMapUpdate)
+  mapFrame:SetScript("OnSizeChanged", OnMapSizeChanged)
+
+  CreateMapButtons()
+  -- Not a world-only control: the instance view writes its dungeon and floor there.
+  Coordinates:Create(mapFrame)
+  Instance:Create(mapFrame)
+  Instance:SetOnExit(LeaveInstanceView)
+  Markers:Create(mapFrame)
+  Quests:Create(mapFrame)
+  Debug:Create(mapFrame, OnDebugLevelChosen)
+  if isDebugOn then
+    Debug:SetShown(true)
+  end
+  fadePredicate = function()
+    return not window:IsMouseOver()
+  end
+
+  Jukahama.Movers:Register(window, Module.db.layout)
+  Jukahama.Movers:AttachDragHandle(window, window.titleBar)
+  window.titleBar:HookScript("OnDragStop", OnTitleDragStop)
+  Jukahama.Movers:AttachResizeGrip(window, Style:CreateResizeGrip(window))
+  window:HookScript("OnShow", OnWindowShow)
+  window:HookScript("OnHide", OnWindowHide)
+  -- Appending (not replacing) lets Escape close the window like Blizzard panels.
+  table.insert(UISpecialFrames, window:GetName())
+end
+
+-- Opens the map window, building it the first time.
+function Module:OpenWindow()
+  local start = debugprofilestop()
+  local isFirst = not window
+  if isFirst then
+    CreateMapWindow()
+  end
+  for key, button in pairs(window.toggles) do
+    ShowToggleState(button, self.db[key])
+  end
+  CentreUnlessDragged()
+  window:Show()
+  -- The map must open within 0.1 to 0.3 ms (CLAUDE.md section 9); /juka debug shows what each
+  -- opening took.
+  Jukahama:Debug(("Map: opened in %.1f ms%s"):format(debugprofilestop() - start,
+    isFirst and " (built the window)" or ""))
+end
+
+-- Opens the map on a point of its own (an atlas point, as a preview's GetCenter gives), at the
+-- detail of MapGen level `level`. For other modules (the quest log's location card); what is
+-- there shows on the map itself (the quest's marker, or Questie's icons).
+function Module:ShowAtlasPosition(atlasX, atlasY, level)
+  focusX, focusY = atlasX, atlasY
+  focusYardsPerPixel = Data.maps[1].levels[level].ypp
+  if window and window:IsShown() and not isOpening then
+    ApplyFocus()
+    Redraw()
+  else
+    self:OpenWindow()
+  end
+  return true
+end
+
+-- Changes one of the map's TOGGLES settings and redraws the map for it.
+function Module:SetMapSetting(key, value)
+  self.db[key] = value
+  if not window then
+    return
+  end
+  if window.toggles[key] then
+    ShowToggleState(window.toggles[key], value)
+  end
+  if key == "playerRingSize" or key == "playerPointerSize" then
+    SizeArrow(self.db.iconSizes.player)
+  elseif key == "pulseInterval" then
+    ApplyPulseInterval()
+  end
+  if key == "underground" and not window:IsShown() then
+    -- Changed from the options page with the map closed: the next opening draws the new view.
+    UpdateSeaDim()
+    Tiles:SetView(renderer, GetView())
+  end
+  if not window:IsShown() then
+    return
+  end
+  if key == "fadeWhileMoving" or key == "fadeOpacity" then
+    ApplyFade()
+  elseif key == "autoUnderground" then
+    UpdateCaveView()
+  elseif key == "underground" then
+    -- Switching view redims the surface and the water behind it.
+    ShowView()
+  else
+    -- Other toggles only add or drop their own layer.
+    Redraw()
+  end
+end
+
+-- Opens a dungeon's own map from its entrance on the world map (a left-click on it).
+function Module:OpenDungeonMap(node)
+  if not Instance:HasMap(node.instanceMapID) then
+    Jukahama:Debug(("Map: the map data has no floor map for %s (instance %d)"):format(
+      Places:GetDungeonName(node), node.instanceMapID))
+    return
+  end
+  browsedEntrance = node
+  Instance:Browse(node.instanceMapID)
+  SetInstanceMode(true)
+end
+
+-- A right-click on the instance view: out to the world map, on the dungeon's entrance (the one
+-- opened from the world map, else the player's own instance's). Inside an instance, the world
+-- map then stays.
+function LeaveInstanceView()
+  local entrance = Instance:IsBrowsing() and browsedEntrance or nil
+  if Instance:IsAvailable() then
+    entrance = entrance or Places:GetDungeonEntrance(select(8, GetInstanceInfo()))
+    isWorldChosen = true
+  end
+  browsedEntrance = nil
+  SetInstanceMode(false)
+  if entrance then
+    ShowPlace({ x = entrance.x, y = entrance.y, width = Jukahama.Style.Map.DUNGEON_EXIT_YARDS,
+      height = Jukahama.Style.Map.DUNGEON_EXIT_YARDS })
+  end
+end
+
+-- Shows one of the game's zone maps whole (a port's destination), as a search shows a place.
+function Module:ShowZoneMap(uiMapID)
+  local x0, y0 = Data:GetMapPositionAtlas(uiMapID, CreateVector2D(0, 0))
+  local x1, y1 = Data:GetMapPositionAtlas(uiMapID, CreateVector2D(1, 1))
+  if not x0 or not x1 or not window or not window:IsShown() then
+    Jukahama:Debug("Map: that map is not on this one")
+    return
+  end
+  ShowPlace({ x = (x0 + x1) / 2, y = (y0 + y1) / 2, width = abs(x1 - x0),
+    height = abs(y1 - y0) })
+end
+
+-- Shows a square yards wide round an atlas point (where a port sails to), as a search shows a
+-- place.
+function Module:ShowAtlasArea(x, y, yards)
+  if window and window:IsShown() then
+    ShowPlace({ x = x, y = y, width = yards, height = yards })
+  end
+end
+
+-- Applies the legend's settings to every layer and redraws, once on the next frame however many
+-- checkboxes change in this one.
+local isSettingsRefreshQueued = false
+local function RefreshSettings()
+  isSettingsRefreshQueued = false
+  Legend:ApplySettings()
+  Places:ApplySettings()
+  Pins:ApplySettings()
+  if window and window:IsShown() then
+    Redraw()
+  end
+end
+
+-- Queues RefreshSettings for the next frame, after a legend checkbox changed.
+function ns.QueueSettingsRefresh()
+  if not isSettingsRefreshQueued and window then
+    isSettingsRefreshQueued = true
+    C_Timer.After(0, RefreshSettings)
+  end
+end
+
+-- Applies every setting again, after the profile changed (the settings were rewritten in
+-- place): the window's place and size, the toggles, every icon size, the ring's pulses, fading,
+-- the cave view and what the legend shows. Nothing to do before the window is first built.
+function Module:ApplyProfileSettings()
+  if not window then
+    return
+  end
+  local db = self.db
+  Jukahama.Movers:Apply(window)
+  for key, button in pairs(window.toggles) do
+    ShowToggleState(button, db[key])
+  end
+  SizeArrow(db.iconSizes.player)
+  Group:SetBlipSize(db.iconSizes.groupMembers)
+  Legend:SetPlaceSize(db.iconSizes.places)
+  Places:SetSize(db.iconSizes.places)
+  Instance:SetMarkerSize(db.iconSizes.places)
+  ApplyPulseInterval()
+  ApplyFade()
+  UpdateSeaDim()
+  Tiles:SetView(renderer, GetView())
+  ns.QueueSettingsRefresh()
+end
+
+-- Changes the size of one kind of icon (a key of db.iconSizes) and resizes those on the map.
+function Module:SetIconSize(key, size)
+  self.db.iconSizes[key] = size
+  if not window then
+    return
+  end
+  if key == "player" then
+    SizeArrow(size)
+  elseif key == "groupMembers" then
+    Group:SetBlipSize(size)
+  else
+    Legend:SetPlaceSize(size)
+    Places:SetSize(size)
+    Instance:SetMarkerSize(size)
+    if window:IsShown() then
+      Redraw()
+    end
+  end
+end
+
+-- Puts the window back at its default size and place.
+function Module:ResetLayout()
+  if window then
+    Jukahama.Movers:Reset(window, self.defaults.layout)
+  else
+    for key, value in pairs(self.defaults.layout) do
+      self.db.layout[key] = value
+    end
+  end
+end
+
+-- Switches the map's debug panel (forced detail level, yards per pixel read-out) on or off, for
+-- /juka debug-map, and says which.
+function Module:ToggleMapDebug()
+  self:SetDebugShown(not isDebugOn)
+  Jukahama:Print(isDebugOn and L["Map debug panel on."] or L["Map debug panel off."])
+end
+
+-- Shows or hides the map's debug panel; the General page's module list switches it too.
+function Module:SetDebugShown(isShown)
+  isDebugOn = isShown
+  if window then
+    Debug:SetShown(isDebugOn)
+  end
+end
+
+-- True while the map's debug panel is switched on.
+function Module:IsDebugShown()
+  return isDebugOn
+end
