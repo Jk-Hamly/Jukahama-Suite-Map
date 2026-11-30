@@ -1,4 +1,5 @@
 local addonName, ns = ...
+local Jukahama = Jukahama
 
 local floor = math.floor
 local format = string.format
@@ -55,7 +56,7 @@ local function GetCanvas(renderer, map, level)
   if not canvas then
     canvas = CreateFrame("Frame", nil, renderer.parent)
     canvas:SetSize(1, 1)
-    canvas.map, canvas.level = map, level
+    canvas.map, canvas.level, canvas.renderer = map, level, renderer
     -- One texture pool per view step, each step a sublevel above the one below.
     canvas.steps = {}
     byLevel[level] = canvas
@@ -152,7 +153,7 @@ local function FillStep(canvas, step, viewStep, x0, y0, x1, y1, margin, deadline
   local present = layer.tiles[level]
   -- Open sea fills were dropped at load (Data:Initialize): the background shows the sea.
   local fills = layer.fill and layer.fill[level]
-  local dim = viewStep.dim or 1
+  local dim = (viewStep.dim or 1) * canvas.renderer.brightness
   for tileY = y0, y1 do
     for tileX = x0, x1 do
       local index = TileIndex(tileX, tileY)
@@ -394,7 +395,7 @@ end
 -- keeps the coarsest level loaded over the whole world while shown (see FillCanvasStep).
 function Tiles:Create(parent, keepsCoarsest)
   local renderer = { parent = parent, canvases = {}, mapStates = {}, isPending = false,
-    keepsCoarsest = keepsCoarsest }
+    keepsCoarsest = keepsCoarsest, brightness = 1 }
   -- Per map, by its index in Data.maps: the canvas at the level on show, the one below it while
   -- that one loads, the next coarser level's at the view's edges, and the coarsest under all.
   for i = 1, #ns.Data.maps do
@@ -442,6 +443,12 @@ function Tiles:Clear(renderer)
   end
 end
 
+-- Sets how bright a renderer draws its tiles (1 as made, less darker), for tiles made from now
+-- on; Tiles:SetView with the view on show applies it to those already drawn.
+function Tiles:SetBrightness(renderer, brightness)
+  renderer.brightness = brightness
+end
+
 -- Switches to another view (a key of map.views) without reloading what both views share: a view
 -- step drawing the same layer keeps its tiles and only takes the new dimming, so the surface
 -- stays on screen; the others' tiles are released and come in on the next Draw.
@@ -452,7 +459,7 @@ function Tiles:SetView(renderer, view)
       for index, step in pairs(canvas.steps) do
         local viewStep = viewSteps[index]
         if viewStep and viewStep.layer == step.layer then
-          local dim = viewStep.dim or 1
+          local dim = (viewStep.dim or 1) * renderer.brightness
           for _, texture in pairs(step.tiles) do
             texture:SetVertexColor(dim, dim, dim)
           end

@@ -16,6 +16,9 @@ local Module = Jukahama:RegisterModule("Map", {
     -- Fades the map to fadeOpacity percent while the player moves.
     fadeWhileMoving = true,
     fadeOpacity = 50,
+    -- How bright the map's own art is drawn (its tiles, the sea, dungeon floor maps), in percent;
+    -- markers and icons keep their own.
+    brightness = 100,
     -- The kinds of places shown on the map (MapLegend.lua, MapPlaces.lua): travel, the services
     -- and trainers most players look for, and repairs and ammunition at first; the other
     -- faction's, other classes' trainers and other vendors are hidden.
@@ -171,7 +174,7 @@ end
 -- Brings settings saved by older versions up to date, in this profile (at login and after a
 -- profile change).
 function Module:PrepareSettings()
-  -- Always on, with no switch (CLAUDE.md section 7 exception): this undoes one set before.
+  -- Always on, with no switch (CLAUDE.md section 7): this undoes one set before.
   self.db.enabled = true
   -- Undiscovered flight paths briefly had a toggle of their own; they share "flightPaths" now.
   self.db.legend.undiscoveredFlightPaths = nil

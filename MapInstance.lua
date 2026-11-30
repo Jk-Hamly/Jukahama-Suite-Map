@@ -13,7 +13,11 @@ local abs, max, min = math.abs, math.max, math.min
 -- pans with a drag, as the world map does. Its entrances and bosses are marked (the map data's
 -- places), each on its floor, dimmed with it. With no position there is no player arrow and no
 -- automatic floor: a stack of floor buttons picks it, and each dungeon's last pick is kept for
--- the session.
+-- the session. An instance made of wings the game enters apart (the map data's places.wings:
+-- Scarlet Monastery) shows one wing at a time, or all of them: a wing picker above the floor
+-- buttons chooses, the wing's own piece of the floor maps, its floors and markers only. The game
+-- does not say which wing the player is in, so the view opens on the last pick this session,
+-- else the whole instance.
 local Instance = {}
 ns.Instance = Instance
 
@@ -25,12 +29,20 @@ local LEVEL_SWITCH_FACTOR = 2
 local TOP_SUBLEVEL = 7
 local BOTTOM_SUBLEVEL = -8
 
-local view, floorPanel, markerLayer
+-- The module whose journal a boss marker opens on its boss (a soft link: without it, a boss
+-- marker only shows its name).
+local JOURNAL_MODULE = "WarbandJournal"
+
+local view, floorPanel, wingPanel, markerLayer, parchment
+-- How bright the floor maps and their parchment are drawn (the map's brightness setting).
+local brightness = 1
 -- The shown dungeon's entrance and boss markers, reused across dungeons, and how many are in use.
 local markers = {}
 local markerCount = 0
 -- The floor picker's buttons, one per floor of the dungeon with the most, reused.
 local floorButtons = {}
+-- The wing picker's buttons (the whole instance first, then each wing), reused.
+local wingButtons = {}
 -- One canvas per level: a frame holding that level's pieces of every floor at their size in the
 -- level's pixels, scaled and moved as one for the camera. Each keeps the dungeon it is built for,
 -- its pieces (reused across dungeons, each with its floor), and how many are built so far: a
@@ -38,10 +50,16 @@ local floorButtons = {}
 local canvases = {}
 -- The shown dungeon's pieces per level, as two lists in step: each piece's floor and its key.
 local pieceFloors, pieceKeys = { [0] = {}, [1] = {} }, { [0] = {}, [1] = {} }
--- The dungeon on show (its MapGenData.dungeons entry), its floor on top, and the floor last on
--- top in each dungeon this session (Map table ID -> floor).
-local shownDungeon, shownFloor
+-- The dungeon on show (its MapGenData.dungeons entry), its wing on show (a places.wings row, nil
+-- for the whole dungeon) and what is on show as one (the wing, else the dungeon), its floor on
+-- top, and the floor last on top in each this session (the wing or dungeon -> floor).
+local shownDungeon, shownWing, shownView, shownFloor
 local chosenFloors = {}
+-- The shown dungeon's wings (places.wings rows, none for most), the floors on show (indexes in
+-- the dungeon's floors, lowest first), and the wing last picked in each dungeon this session
+-- (Map table ID -> wing row, false for the whole dungeon).
+local wings, shownFloors = {}, {}
+local chosenWings = {}
 -- The shown dungeon's extent over all its floors at level 1, in yards: left, top, right, bottom.
 local extent = {}
 -- The camera: the point at the view's centre (yards) and the yards per view unit (the zoom), the
@@ -72,13 +90,32 @@ local function ParseKey(key)
   return tonumber(x), tonumber(y)
 end
 
--- Returns the floor with the most pieces at level 1 (the instance's main floor).
+-- True when a point of the shown dungeon (yards east and south of its grid's corner) lies in the
+-- wing on show, or always while the whole dungeon shows.
+local function IsInWing(x, y)
+  local wing = shownWing
+  return not wing or (x >= wing[3] and x <= wing[5] and y >= wing[4] and y <= wing[6])
+end
+
+-- True when a piece (its key, at a level) of the dungeon is on show: its middle in the wing.
+local function IsPieceShown(dungeon, level, key)
+  if not shownWing then
+    return true
+  end
+  local x, y = ParseKey(key)
+  local yards = dungeon.size * dungeon.levels[level].ypp
+  return IsInWing((x + 0.5) * yards, (y + 0.5) * yards)
+end
+
+-- Returns the floor with the most pieces on show at level 1 (the instance's main floor).
 local function GetLargestFloor(dungeon)
-  local best, bestCount = 1, -1
+  local best, bestCount = shownFloors[1] or 1, 0
   for index, floor in ipairs(dungeon.floors) do
     local count = 0
-    for _ in pairs(floor.tiles[1] or {}) do
-      count = count + 1
+    for key in pairs(floor.tiles[1] or {}) do
+      if IsPieceShown(dungeon, 1, key) then
+        count = count + 1
+      end
     end
     if count > bestCount then
       best, bestCount = index, count
@@ -87,15 +124,17 @@ local function GetLargestFloor(dungeon)
   return best
 end
 
--- Works out the dungeon's extent over all its floors from their level 1 pieces, so the stacked
--- floors share one origin.
+-- Works out the extent of the dungeon's pieces on show over all its floors at level 1, so the
+-- stacked floors share one origin.
 local function MeasureExtent(dungeon)
   local x0, y0, x1, y1
   for _, floor in ipairs(dungeon.floors) do
     for key in pairs(floor.tiles[1] or {}) do
-      local x, y = ParseKey(key)
-      x0, y0 = min(x0 or x, x), min(y0 or y, y)
-      x1, y1 = max(x1 or x, x), max(y1 or y, y)
+      if IsPieceShown(dungeon, 1, key) then
+        local x, y = ParseKey(key)
+        x0, y0 = min(x0 or x, x), min(y0 or y, y)
+        x1, y1 = max(x1 or x, x), max(y1 or y, y)
+      end
     end
   end
   local yards = dungeon.size * dungeon.levels[1].ypp
@@ -103,20 +142,31 @@ local function MeasureExtent(dungeon)
   extent[3], extent[4] = ((x1 or 0) + 1) * yards, ((y1 or 0) + 1) * yards
 end
 
--- Lists the dungeon's pieces of every floor at both levels, lowest floor first.
+-- Lists the dungeon's pieces on show of every floor at both levels, lowest floor first, and the
+-- floors that have any.
 local function ListPieces(dungeon)
+  local floorCount = 0
   for level = 0, 1 do
     local floors, keys = pieceFloors[level], pieceKeys[level]
     local count = 0
     for floorIndex, floor in ipairs(dungeon.floors) do
       for key in pairs(floor.tiles[level] or {}) do
-        count = count + 1
-        floors[count], keys[count] = floorIndex, key
+        if IsPieceShown(dungeon, level, key) then
+          count = count + 1
+          floors[count], keys[count] = floorIndex, key
+          if level == 1 and shownFloors[floorCount] ~= floorIndex then
+            floorCount = floorCount + 1
+            shownFloors[floorCount] = floorIndex
+          end
+        end
       end
     end
     for i = #keys, count + 1, -1 do
       floors[i], keys[i] = nil, nil
     end
+  end
+  for i = #shownFloors, floorCount + 1, -1 do
+    shownFloors[i] = nil
   end
 end
 
@@ -125,9 +175,9 @@ end
 local function StackPiece(piece)
   if piece.floor == shownFloor then
     piece:SetDrawLayer("ARTWORK", TOP_SUBLEVEL)
-    piece:SetVertexColor(1, 1, 1)
+    piece:SetVertexColor(brightness, brightness, brightness)
   else
-    local dim = Jukahama.Style.Map.INSTANCE_FLOOR_DIM
+    local dim = Jukahama.Style.Map.INSTANCE_FLOOR_DIM * brightness
     piece:SetDrawLayer("ARTWORK", min(BOTTOM_SUBLEVEL + piece.floor - 1, TOP_SUBLEVEL - 1))
     piece:SetVertexColor(dim, dim, dim)
   end
@@ -137,8 +187,8 @@ end
 -- going on where it stopped. Returns true once every piece is in place.
 local function BuildCanvas(level, deadline)
   local canvas = canvases[level]
-  if canvas.dungeon ~= shownDungeon then
-    canvas.dungeon, canvas.count = shownDungeon, 0
+  if canvas.view ~= shownView then
+    canvas.view, canvas.count = shownView, 0
     for _, piece in ipairs(canvas.pieces) do
       piece:Hide()
     end
@@ -223,14 +273,15 @@ local function OnViewSizeChanged()
   isBuilding = Place()
 end
 
--- Shows the dungeon's name, its floor and the way out over the map's bottom-left corner, where
--- the world map shows the zone and coordinates.
+-- Shows the dungeon's name (its wing's on show), its floor and the way out over the map's
+-- bottom-left corner, where the world map shows the zone and coordinates.
 local function ShowCaption()
   local line = L["Right-click: world map"]
-  if #shownDungeon.floors > 1 then
-    line = L["Floor %d of %d   %s"]:format(shownFloor, #shownDungeon.floors, line)
+  if #shownFloors > 1 then
+    -- Floors by their number, as their buttons name them: of the highest on show.
+    line = L["Floor %d of %d   %s"]:format(shownFloor, shownFloors[#shownFloors], line)
   end
-  ns.Coordinates:ShowText(shownDungeon.name, line)
+  ns.Coordinates:ShowText(shownWing and shownWing[2] or shownDungeon.name, line)
 end
 
 -- Returns the floor of a dungeon a height (yards) is on: the one whose range holds it, else the
@@ -250,19 +301,43 @@ end
 local function OnMarkerEnter(marker)
   GameTooltip:SetOwner(marker, "ANCHOR_RIGHT")
   GameTooltip:SetText(marker.label)
-  if #shownDungeon.floors > 1 then
+  if #shownFloors > 1 then
     GameTooltip:AddLine(L["%dF"]:format(marker.floor), 1, 1, 1)
+  end
+  if marker.bossName then
+    GameTooltip:AddLine(L["Click: show its loot"],
+      GREEN_FONT_COLOR:GetRGB())
+    marker.glow:Show()
   end
   GameTooltip:Show()
 end
 
--- Hides the marker's tooltip.
-local function OnMarkerLeave()
+-- Hides the marker's tooltip and hover glow.
+local function OnMarkerLeave(marker)
   GameTooltip:Hide()
+  marker.glow:Hide()
+end
+
+-- Returns the Warband Journal module when it is loaded and running, or nil.
+local function GetJournal()
+  local journal = Jukahama:GetModule(JOURNAL_MODULE)
+  if journal and journal.isEnabled and journal.ShowBoss then
+    return journal
+  end
+  return nil
+end
+
+-- A boss marker was clicked: shows its loot on the Warband Journal's page beside the map.
+local function OnMarkerMouseUp(marker, button)
+  local journal = GetJournal()
+  if button == "LeftButton" and marker.bossName and marker:IsMouseOver() and journal then
+    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    journal:ShowBoss(ns.module, shownDungeon.id, marker.bossName)
+  end
 end
 
 -- Returns the next free marker, made on first use: an icon that shows a tooltip and lets clicks
--- and drags through to the view.
+-- and drags through to the view, unless it shows its boss's loot.
 local function GetMarker()
   markerCount = markerCount + 1
   local marker = markers[markerCount]
@@ -270,25 +345,74 @@ local function GetMarker()
     marker = CreateFrame("Frame", nil, markerLayer)
     marker.icon = marker:CreateTexture(nil, "ARTWORK")
     marker.icon:SetAllPoints()
+    -- A boss's round portrait, under its ring.
+    marker.portrait = marker:CreateTexture(nil, "ARTWORK")
+    marker.portrait:SetPoint("CENTER")
+    marker.ring = marker:CreateTexture(nil, "ARTWORK", nil, 1)
+    marker.ring:SetAllPoints()
+    marker.ring:SetTexture(Jukahama.Style.Map.INSTANCE_BOSS_RING_FILE)
+    marker.ring:SetTexCoord(unpack(Jukahama.Style.Map.INSTANCE_BOSS_RING_TEXCOORD))
+    -- The hover glow: the icon again, added on top, shown while the pointer is on a clickable one.
+    marker.glow = marker:CreateTexture(nil, "OVERLAY")
+    marker.glow:SetAllPoints()
+    marker.glow:SetBlendMode("ADD")
+    marker.glow:Hide()
     marker:SetMouseMotionEnabled(true)
-    marker:SetMouseClickEnabled(false)
     marker:SetScript("OnEnter", OnMarkerEnter)
     marker:SetScript("OnLeave", OnMarkerLeave)
+    marker:SetScript("OnMouseUp", OnMarkerMouseUp)
     markers[markerCount] = marker
   end
   return marker
 end
 
--- Adds a marker at a point inside the dungeon (yards north, west and height), with its icon and
--- tooltip text.
-local function AddMarker(north, west, height, atlas, label)
-  local marker = GetMarker()
-  local size = ns.module.db.iconSizes.places
+-- Sizes a marker for the place icon size: a boss's portrait in its ring larger than an icon.
+local function SizeMarker(marker, size)
+  local metrics = Jukahama.Style.Map
+  if marker.displayID then
+    size = size * metrics.INSTANCE_BOSS_SCALE
+    local portrait = size * metrics.INSTANCE_BOSS_PORTRAIT_SHARE
+    marker.portrait:SetSize(portrait, portrait)
+  end
   marker:SetSize(size, size)
-  marker.icon:SetAtlas(atlas)
-  marker.label = label
+end
+
+-- Draws a boss's round portrait from its creature's model (the game renders portraits as it can,
+-- and says so with PORTRAITS_UPDATED).
+local function SetPortrait(marker)
+  SetPortraitTextureFromCreatureDisplayID(marker.portrait, marker.displayID)
+end
+
+-- Adds a marker at a point inside the dungeon (yards north, west and height), with its icon and
+-- tooltip text, if it lies in the wing on show; a boss's (bossName) shows its loot beside the
+-- map when clicked, while that module runs, and its round portrait in place of the icon when its
+-- model is known (displayID).
+local function AddMarker(north, west, height, atlas, label, bossName, displayID)
   -- The floor maps' yards: east and south of the map data's grid corner.
-  marker.x, marker.y = shownDungeon.H - west, shownDungeon.H - north
+  local x, y = shownDungeon.H - west, shownDungeon.H - north
+  if not IsInWing(x, y) then
+    return
+  end
+  local marker = GetMarker()
+  local metrics = Jukahama.Style.Map
+  marker.displayID = displayID and displayID > 0 and displayID or nil
+  local isPortrait = marker.displayID ~= nil
+  marker.icon:SetShown(not isPortrait)
+  marker.portrait:SetShown(isPortrait)
+  marker.ring:SetShown(isPortrait)
+  if isPortrait then
+    SetPortrait(marker)
+    marker.glow:SetTexture(metrics.INSTANCE_BOSS_RING_FILE)
+    marker.glow:SetTexCoord(unpack(metrics.INSTANCE_BOSS_GLOW_TEXCOORD))
+  else
+    marker.icon:SetAtlas(atlas)
+    marker.glow:SetAtlas(atlas)
+  end
+  SizeMarker(marker, ns.module.db.iconSizes.places)
+  marker.label = label
+  marker.bossName = bossName and GetJournal() and bossName or nil
+  marker:SetMouseClickEnabled(marker.bossName ~= nil)
+  marker.x, marker.y = x, y
   marker.floor = GetFloorAt(shownDungeon, height)
   marker:Show()
 end
@@ -307,7 +431,7 @@ local function ListMarkers()
   for _, row in ipairs(places and places.bosses or {}) do
     if row[1] == id then
       AddMarker(row[4], row[5], row[6], atlases.INSTANCE_BOSS_ATLAS,
-        L["%d. %s"]:format(row[2], row[3]))
+        L["%d. %s"]:format(row[2], row[3]), row[3], row[7])
     end
   end
   for i = markerCount + 1, #markers do
@@ -324,6 +448,8 @@ local function StackMarkers()
     local isOnFloor = marker.floor == shownFloor
     local shade = isOnFloor and 1 or dim
     marker.icon:SetVertexColor(shade, shade, shade)
+    marker.portrait:SetVertexColor(shade, shade, shade)
+    marker.ring:SetVertexColor(shade, shade, shade)
     marker:SetFrameLevel(isOnFloor and base + 1 or base)
   end
 end
@@ -331,9 +457,9 @@ end
 -- Puts a floor of the shown dungeon on top. The camera stays where it is.
 local function ShowFloor(floorIndex)
   shownFloor = floorIndex
-  chosenFloors[shownDungeon.id] = floorIndex
+  chosenFloors[shownView] = floorIndex
   for _, canvas in pairs(canvases) do
-    if canvas.dungeon == shownDungeon then
+    if canvas.view == shownView then
       for i = 1, canvas.count do
         StackPiece(canvas.pieces[i])
       end
@@ -347,8 +473,8 @@ end
 -- Colours the floor buttons: the floor on show in its own colour, the others alike.
 function ColorFloorButtons()
   local colors = Jukahama.Style.Map.INSTANCE_FLOOR_BUTTON
-  for index, button in ipairs(floorButtons) do
-    button.rect:SetColorTexture(unpack(index == shownFloor and colors.SELECTED_COLOR
+  for _, button in ipairs(floorButtons) do
+    button.rect:SetColorTexture(unpack(button.floor == shownFloor and colors.SELECTED_COLOR
       or colors.COLOR))
   end
 end
@@ -403,13 +529,12 @@ local function CreateFloorButton()
   return button
 end
 
--- Stacks a button per floor of the shown dungeon, the top floor highest, and sizes the panel
--- round them.
+-- Stacks a button per floor on show, the top floor highest, and sizes the panel round them.
 local function LayOutFloorButtons()
   local Style = Jukahama.Style
   local metrics = Style.Map.INSTANCE_FLOOR_BUTTON
   local padding = Style.Map.SEARCH_PADDING
-  local count = #shownDungeon.floors
+  local count = #shownFloors
   for index = 1, max(count, #floorButtons) do
     local button = floorButtons[index]
     if index <= count then
@@ -417,8 +542,8 @@ local function LayOutFloorButtons()
         button = CreateFloorButton()
         floorButtons[index] = button
       end
-      button.floor = index
-      button.label:SetText(L["%dF"]:format(index))
+      button.floor = shownFloors[index]
+      button.label:SetText(L["%dF"]:format(button.floor))
       button:ClearAllPoints()
       button:SetPoint("TOPLEFT", padding,
         -(padding + (count - index) * (button:GetHeight() + metrics.GAP)))
@@ -428,29 +553,123 @@ local function LayOutFloorButtons()
     end
   end
   local first = floorButtons[1]
-  floorPanel:SetSize(padding * 2 + first:GetWidth(),
-    padding * 2 + count * first:GetHeight() + (count - 1) * metrics.GAP)
+  if first then
+    floorPanel:SetSize(padding * 2 + first:GetWidth(),
+      padding * 2 + count * first:GetHeight() + (count - 1) * metrics.GAP)
+  end
   ColorFloorButtons()
 end
 
--- Shows a dungeon whole, fitted to the view, with the floor last on top there this session, else
--- its main floor, on top. The same dungeon again keeps its camera.
-local function ShowDungeon(dungeon)
-  if dungeon ~= shownDungeon then
-    shownDungeon = dungeon
-    shownFloor = chosenFloors[dungeon.id] or GetLargestFloor(dungeon)
-    MeasureExtent(dungeon)
+-- Lists the shown dungeon's wings (the map data's places.wings rows for it), in their order.
+local function ListWings(dungeon)
+  local count = 0
+  for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
+    if row[1] == dungeon.id then
+      count = count + 1
+      wings[count] = row
+    end
+  end
+  for i = #wings, count + 1, -1 do
+    wings[i] = nil
+  end
+end
+
+-- Colours the wing buttons: the wing on show in gold, the others white.
+local function ColorWingButtons()
+  for _, button in ipairs(wingButtons) do
+    local color = button.wing == shownWing and NORMAL_FONT_COLOR or HIGHLIGHT_FONT_COLOR
+    button.label:SetTextColor(color:GetRGB())
+  end
+end
+
+-- Lays out the wing picker: the whole instance, then each wing by its own name (what follows the
+-- instance's name), and sizes the panel round them; the floor buttons go under it.
+local function LayOutWingButtons()
+  local Style = Jukahama.Style
+  local metrics = Style.Map.INSTANCE_WING_BUTTON
+  local padding = Style.Map.SEARCH_PADDING
+  local count = #wings > 0 and #wings + 1 or 0
+  for index = 1, max(count, #wingButtons) do
+    local button = wingButtons[index]
+    if index <= count then
+      button.wing = wings[index - 1]
+      button.label:SetText(button.wing and (button.wing[2]:match(": (.+)$") or button.wing[2])
+        or L["All wings"])
+      button:SetPoint("TOPLEFT", padding, -(padding + (index - 1) * (metrics.HEIGHT + metrics.GAP)))
+      button:Show()
+    elseif button then
+      button:Hide()
+    end
+  end
+  wingPanel:SetSize(padding * 2 + metrics.WIDTH,
+    padding * 2 + count * metrics.HEIGHT + (count - 1) * metrics.GAP)
+  floorPanel:ClearAllPoints()
+  if count > 0 then
+    floorPanel:SetPoint("TOPLEFT", wingPanel, "BOTTOMLEFT", 0, -Style.Layout.SPACING)
+  else
+    floorPanel:SetPoint("TOPLEFT", Style.Map.EDGE_OFFSET, -Style.Map.EDGE_OFFSET)
+  end
+  ColorWingButtons()
+end
+
+-- Shows a dungeon, or one of its wings (a places.wings row), fitted to the view, with the floor
+-- last on top there this session, else its main floor, on top. The same again keeps its camera.
+local function ShowDungeon(dungeon, wing)
+  if (wing or dungeon) ~= shownView then
+    if dungeon ~= shownDungeon then
+      ListWings(dungeon)
+    end
+    shownDungeon, shownWing, shownView = dungeon, wing, wing or dungeon
+    chosenWings[dungeon.id] = wing or false
     ListPieces(dungeon)
+    shownFloor = chosenFloors[shownView] or GetLargestFloor(dungeon)
+    MeasureExtent(dungeon)
     camX, camY = (extent[1] + extent[3]) / 2, (extent[2] + extent[4]) / 2
     yardsPerPixel, targetYardsPerPixel = math.huge, math.huge
     isDragging = false
+    LayOutWingButtons()
     LayOutFloorButtons()
     ListMarkers()
     StackMarkers()
     OnViewSizeChanged()
   end
-  floorPanel:SetShown(#dungeon.floors > 1)
+  wingPanel:SetShown(#wings > 0)
+  floorPanel:SetShown(#shownFloors > 1)
   ShowCaption()
+end
+
+-- Shows the clicked button's wing (or the whole instance).
+local function OnWingButtonClick(button)
+  if button.wing ~= shownWing then
+    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    ShowDungeon(shownDungeon, button.wing)
+  end
+end
+
+-- Makes the wing picker's buttons, one for the whole instance and one per wing of the instance
+-- with the most: a row with its name and a glow under the pointer.
+local function CreateWingButtons()
+  local Style = Jukahama.Style
+  local metrics = Style.Map.INSTANCE_WING_BUTTON
+  local most = 0
+  local perInstance = {}
+  for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
+    perInstance[row[1]] = (perInstance[row[1]] or 0) + 1
+    most = max(most, perInstance[row[1]])
+  end
+  for index = 1, most > 0 and most + 1 or 0 do
+    local button = CreateFrame("Button", nil, wingPanel)
+    button:SetSize(metrics.WIDTH, metrics.HEIGHT)
+    local glow = button:CreateTexture(nil, "HIGHLIGHT")
+    glow:SetAllPoints()
+    glow:SetColorTexture(unpack(metrics.HOVER_COLOR))
+    glow:SetBlendMode("ADD")
+    button.label = Style:CreateText(button, "SMALL")
+    button.label:SetPoint("LEFT", Style.Layout.SPACING, 0)
+    button:SetScript("OnClick", OnWingButtonClick)
+    button:Hide()
+    wingButtons[index] = button
+  end
 end
 
 -- Returns the cursor's offset from the view's centre, in view units.
@@ -537,7 +756,7 @@ function Instance:Show()
       Jukahama:Debug("Map: no floor map for this instance")
       return
     end
-    ShowDungeon(dungeon)
+    ShowDungeon(dungeon, chosenWings[dungeon.id] or nil)
   end
   view:Show()
 end
@@ -546,6 +765,7 @@ end
 function Instance:Hide()
   view:Hide()
   floorPanel:Hide()
+  wingPanel:Hide()
   isBrowsing = false
   isDragging = false
 end
@@ -560,10 +780,20 @@ function Instance:HasMap(instanceMapID)
   return GetDungeon(instanceMapID) ~= nil
 end
 
--- Shows a dungeon's map opened from the world map (its entrance), wherever the player is.
+-- Shows a dungeon's map opened from the world map (its entrance), wherever the player is: of an
+-- instance made of wings, the one last picked this session, else its first.
 function Instance:Browse(instanceMapID)
   isBrowsing = true
-  ShowDungeon(GetDungeon(instanceMapID))
+  local wing = chosenWings[instanceMapID]
+  if wing == nil then
+    for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
+      if row[1] == instanceMapID then
+        wing = row
+        break
+      end
+    end
+  end
+  ShowDungeon(GetDungeon(instanceMapID), wing or nil)
   view:Show()
 end
 
@@ -575,7 +805,31 @@ end
 -- Sizes the entrance and boss markers (the map's place icon size setting).
 function Instance:SetMarkerSize(size)
   for i = 1, markerCount do
-    markers[i]:SetSize(size, size)
+    SizeMarker(markers[i], size)
+  end
+end
+
+-- Draws the bosses' portraits again once the game has rendered more of them.
+local function OnPortraitsUpdated()
+  for i = 1, markerCount do
+    if markers[i].displayID then
+      SetPortrait(markers[i])
+    end
+  end
+end
+
+-- Sets how bright the floor maps and their parchment are drawn (1 as made, less darker), on
+-- those on show too.
+function Instance:SetBrightness(value)
+  brightness = value
+  if not view then
+    return
+  end
+  parchment:SetVertexColor(value, value, value)
+  for _, canvas in pairs(canvases) do
+    for i = 1, canvas.count do
+      StackPiece(canvas.pieces[i])
+    end
   end
 end
 
@@ -597,7 +851,7 @@ function Instance:Create(parent)
   view:EnableMouse(true)
   view:EnableMouseWheel(true)
   view:Hide()
-  local parchment = view:CreateTexture(nil, "BACKGROUND")
+  parchment = view:CreateTexture(nil, "BACKGROUND")
   parchment:SetAllPoints()
   parchment:SetColorTexture(unpack(metrics.INSTANCE_PARCHMENT))
   for level = 0, 1 do
@@ -612,6 +866,13 @@ function Instance:Create(parent)
   markerLayer:SetAllPoints()
   markerLayer:SetFrameLevel(view:GetFrameLevel() + 2)
   view:SetScript("OnSizeChanged", OnViewSizeChanged)
+  -- Follows the game rendering portraits only while the view shows.
+  view:HookScript("OnShow", function()
+    ns.module:RegisterEvent("PORTRAITS_UPDATED", OnPortraitsUpdated)
+  end)
+  view:HookScript("OnHide", function()
+    ns.module:UnregisterEvent("PORTRAITS_UPDATED")
+  end)
   view:SetScript("OnMouseWheel", OnViewWheel)
   view:SetScript("OnMouseDown", OnViewMouseDown)
   view:SetScript("OnMouseUp", OnViewMouseUp)
@@ -622,6 +883,13 @@ function Instance:Create(parent)
   -- Clicks on the panel must not start a pan of the map below.
   floorPanel:EnableMouse(true)
   floorPanel:Hide()
+  -- The wing picker, where the floor buttons would be; they go under it.
+  wingPanel = CreateFrame("Frame", nil, parent, Style.Templates.FLOATING_PANEL)
+  wingPanel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -metrics.EDGE_OFFSET)
+  wingPanel:SetFrameLevel(parent:GetFrameLevel() + metrics.FRAME_LEVELS.CONTROLS)
+  wingPanel:EnableMouse(true)
+  wingPanel:Hide()
+  CreateWingButtons()
 end
 
 -- Sets what a right-click on the view does (the map window's way back to the world map).

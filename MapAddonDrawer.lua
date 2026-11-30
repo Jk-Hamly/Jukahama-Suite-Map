@@ -205,15 +205,16 @@ local function OnLauncherClick()
   panel:SetShown(not panel:IsShown())
 end
 
--- Creates the drawer, left of the round button anchor, and its launcher (made by makeButton,
--- the map's round button factory, below anchor). getMapID() returns the game's map for the
--- zone the map shows. Returns the launcher.
+-- Creates the drawer, left of its launcher and growing upward from the launcher's foot (the
+-- launcher sits low on the map), and the launcher (made by makeButton, the map's round button
+-- factory, below anchor; the map may move it). getMapID() returns the game's map for the zone
+-- the map shows. Returns the launcher.
 function Drawer:Create(parent, anchor, makeButton, getMapID)
   launcher = makeButton(Jukahama.Style.Map.ADDON_DRAWER_ICON, L["Other addons' map buttons"],
     anchor)
   launcher:SetScript("OnClick", OnLauncherClick)
   panel = CreateFrame("Frame", nil, parent, Jukahama.Style.Templates.FLOATING_PANEL)
-  panel:SetPoint("TOPRIGHT", launcher, "TOPLEFT", -Jukahama.Style.Layout.SPACING, 0)
+  panel:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMLEFT", -Jukahama.Style.Layout.SPACING, 0)
   -- Closed with the map.
   Jukahama.Style:RegisterPopup(panel)
   panel:SetFrameLevel(launcher:GetFrameLevel() + Jukahama.Style.Map.PANEL_LEVEL_OFFSET)

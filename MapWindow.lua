@@ -100,6 +100,11 @@ local caveElapsed = 0
 -- world map's own controls (search, round buttons, coordinates), hidden meanwhile.
 local isInstanceMode = false
 local worldControls = {}
+-- The panel another module docks beside the map (the Warband Journal's boss loot, the quest
+-- log): one at a time.
+local dockedPanel
+-- The module whose quest log the map's quest button opens beside it (a soft link).
+local QUEST_LOG_MODULE = "QuestLog"
 -- True when the player went out to the world map from their instance's view (a right-click):
 -- the map stays on the world until it opens again or the player enters another instance. And
 -- whether the player was in an instance at the last check.
@@ -398,18 +403,28 @@ local function Redraw()
   Debug:Update(yardsPerPixel, Tiles:GetDrawnLevel(renderer))
 end
 
--- Darkens the water behind the tiles in the cave view, by as much as MapGen darkens its surface
--- tiles there, so places without a surface tile (the open sea) match the rest.
+-- Darkens the water behind the tiles by the map's brightness setting, and in the cave view by as
+-- much as MapGen darkens its surface tiles there, so places without a surface tile (the open sea)
+-- match the rest.
 local function UpdateSeaDim()
-  local dim = 1
+  local dim = Module.db.brightness / 100
   if GetView() == "subterranean" then
     for _, step in ipairs(Data.maps[1].views.subterranean) do
       if step.layer == "surface" then
-        dim = step.dim or 1
+        dim = dim * (step.dim or 1)
       end
     end
   end
   seaTexture:SetVertexColor(dim, dim, dim)
+end
+
+-- Draws the map's art (tiles, sea, dungeon floor maps) at the brightness setting.
+local function ApplyBrightness()
+  local brightness = Module.db.brightness / 100
+  Tiles:SetBrightness(renderer, brightness)
+  Instance:SetBrightness(brightness)
+  UpdateSeaDim()
+  Tiles:SetView(renderer, GetView())
 end
 
 -- Redraws the map for a new view: the surface kept and dimmed for it, the caves added or dropped,
@@ -820,6 +835,12 @@ local function OnWindowShow()
   end
   Module:RegisterEvent("GROUP_ROSTER_UPDATE", Group.UpdateRoster)
   isOpening = true
+  -- A quest log window open as the map opens moves beside the map (its panel), and closes.
+  local questLog = Jukahama:GetModule(QUEST_LOG_MODULE)
+  if questLog and questLog.isEnabled and questLog.OpenMapPanel and questLog.window
+      and questLog.window:IsShown() then
+    questLog:OpenMapPanel(Module)
+  end
 end
 
 -- Frees the tiles of a map that has stayed closed.
@@ -917,8 +938,8 @@ local function GetShownZoneMap()
 end
 
 -- Creates the round buttons down the map's top-right corner (centre on the player, a toggle per
--- map setting, the drawer of other addons' map buttons), and the filter's (the legend) at the
--- foot of the same column, clear of the window's resize grip.
+-- map setting, the quest log), and the filter's (the legend) at the foot of the same column,
+-- clear of the window's resize grip, with the drawer of other addons' map buttons above it.
 local function CreateMapButtons()
   local atlases = Jukahama.Style.Atlases
   local previous = CreateRoundButton(atlases.CENTER_ICON, L["Center on me"])
@@ -935,8 +956,16 @@ local function CreateMapButtons()
     worldControls[#worldControls + 1] = button
     previous = button
   end
-  worldControls[#worldControls + 1] = AddonDrawer:Create(mapFrame, previous, CreateRoundButton,
-    GetShownZoneMap)
+  -- The quest log beside the map, while the Quest Log module runs.
+  local questLog = Jukahama:GetModule(QUEST_LOG_MODULE)
+  if questLog and questLog.isEnabled and questLog.ToggleMapPanel then
+    local questButton = CreateRoundButton(atlases.QUEST_LOG_ICON, L["Quest Log"], previous)
+    questButton:SetScript("OnClick", function()
+      local sounds = Jukahama.Style.ClickSounds
+      C_Sound.PlaySound(questLog:ToggleMapPanel(Module) and sounds.ON or sounds.OFF)
+    end)
+    worldControls[#worldControls + 1] = questButton
+  end
   -- The filter (the legend) in the same column at the bottom, raised clear of the window's
   -- resize grip.
   local Style = Jukahama.Style
@@ -950,6 +979,11 @@ local function CreateMapButtons()
   end)
   Legend:Create(mapFrame, legend)
   worldControls[#worldControls + 1] = legend
+  -- The drawer of other addons' map buttons right above the filter; it opens upward from there.
+  local drawerButton = AddonDrawer:Create(mapFrame, legend, CreateRoundButton, GetShownZoneMap)
+  drawerButton:ClearAllPoints()
+  drawerButton:SetPoint("BOTTOM", legend, "TOP", 0, Style.Layout.SPACING / scale)
+  worldControls[#worldControls + 1] = drawerButton
 end
 
 -- The debug panel forced a level (nil: the zoom picks it again): redraw with it.
@@ -1074,6 +1108,7 @@ local function CreateMapWindow()
   -- Not a world-only control: the instance view writes its dungeon and floor there.
   Coordinates:Create(mapFrame)
   Instance:Create(mapFrame)
+  ApplyBrightness()
   Instance:SetOnExit(LeaveInstanceView)
   Markers:Create(mapFrame)
   Quests:Create(mapFrame)
@@ -1141,6 +1176,9 @@ function Module:SetMapSetting(key, value)
     SizeArrow(self.db.iconSizes.player)
   elseif key == "pulseInterval" then
     ApplyPulseInterval()
+  end
+  if key == "brightness" then
+    ApplyBrightness()
   end
   if key == "underground" and not window:IsShown() then
     -- Changed from the options page with the map closed: the next opening draws the new view.
@@ -1252,8 +1290,7 @@ function Module:ApplyProfileSettings()
   Instance:SetMarkerSize(db.iconSizes.places)
   ApplyPulseInterval()
   ApplyFade()
-  UpdateSeaDim()
-  Tiles:SetView(renderer, GetView())
+  ApplyBrightness()
   ns.QueueSettingsRefresh()
 end
 
@@ -1306,4 +1343,22 @@ end
 -- True while the map's debug panel is switched on.
 function Module:IsDebugShown()
   return isDebugOn
+end
+
+-- Docks a panel another module shows beside the map (the Warband Journal's boss loot, the quest
+-- log) to the window's right edge, as tall as the window, and shows it; the one docked before
+-- closes, so only one sits there at a time. It becomes a child of the window, closed with it.
+function Module:DockPanel(panel)
+  if dockedPanel and dockedPanel ~= panel then
+    dockedPanel:Hide()
+  end
+  dockedPanel = panel
+  if panel:GetParent() ~= window then
+    panel:SetParent(window)
+  end
+  panel:ClearAllPoints()
+  panel:SetPoint("TOPLEFT", window, "TOPRIGHT")
+  panel:SetPoint("BOTTOMLEFT", window, "BOTTOMRIGHT")
+  Jukahama.Style:RegisterPopup(panel)
+  panel:Show()
 end

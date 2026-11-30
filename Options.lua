@@ -68,6 +68,13 @@ function Module:RegisterOptionsPage()
         self:SetMapSetting("followOnOpen", checkbox:GetChecked())
       end, L["Every opening centres the map on you and keeps you in the middle as you move, "
         .. "until you drag the map."])
+    Options:AddHeading(layout, L["Look"], "HEADER")
+    Options:AddSlider(layout, L["Brightness (%)"], Get("brightness"),
+      Jukahama.Style.Map.BRIGHTNESS_MIN, Jukahama.Style.Map.BRIGHTNESS_MAX,
+      function(brightness)
+        self:SetMapSetting("brightness", brightness)
+      end, L["How bright the map itself is drawn: its land, sea and dungeon maps. Markers and "
+        .. "icons keep their own brightness."])
     Options:AddHeading(layout, L["Show on the map"], "HEADER")
     Options:AddCheckbox(layout, L["Show caves and mines while in one"], Get("autoUnderground"),
       function(checkbox)
