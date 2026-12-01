@@ -95,6 +95,12 @@ local isInCave = false
 -- reported in debug as either changes.
 local wasIndoors, wasCaveHere
 local CAVE_CHECK_INTERVAL = 0.5
+-- Cities under the ground the game does not count as indoors (mounts are allowed there), by
+-- their uiMapID: inside them the player is underground all the same. Undercity: the ruins of
+-- Lordaeron above it are outdoors, so only the game's map for the player tells them apart.
+local UNDERGROUND_CITY_MAPS = {
+  [1458] = true,
+}
 local caveElapsed = 0
 -- True while the map shows the instance view (MapInstance.lua) instead of the world map, and the
 -- world map's own controls (search, round buttons, coordinates), hidden meanwhile.
@@ -436,19 +442,21 @@ local function ShowView()
 end
 
 -- Switches to the cave view while the player is in a cave, and back as they leave
--- (autoUnderground): indoors, where MapGen's cave layer has caves. The manual setting stays.
+-- (autoUnderground): indoors (or in a city under the ground), where MapGen's cave layer has
+-- caves. The manual setting stays.
 function UpdateCaveView()
   local inCave = false
   if Module.db.autoUnderground then
-    local isIndoors = IsIndoors()
+    local uiMapID = C_Map.GetBestMapForUnit("player")
+    local isIndoors = IsIndoors() or UNDERGROUND_CITY_MAPS[uiMapID] == true
     local playerX, playerY = Data:GetUnitPosition("player")
     local isCaveHere = playerX ~= nil and Data:IsCaveAt(playerX, playerY)
     inCave = isIndoors and isCaveHere
     -- Says which half decided, as either changes, so a cave the switch misses can be told apart.
     if isIndoors ~= wasIndoors or isCaveHere ~= wasCaveHere then
       wasIndoors, wasCaveHere = isIndoors, isCaveHere
-      Jukahama:Debug(("Map: cave check: indoors %s, cave here %s"):format(tostring(isIndoors),
-        tostring(isCaveHere)))
+      Jukahama:Debug(("Map: cave check: indoors %s, cave here %s, map %s"):format(
+        tostring(isIndoors), tostring(isCaveHere), tostring(uiMapID)))
     end
   end
   if inCave == isInCave then
