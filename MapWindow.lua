@@ -1217,17 +1217,19 @@ function Module:OpenDungeonMap(node)
     return
   end
   browsedEntrance = node
-  Instance:Browse(node.instanceMapID)
+  -- A door standing for all of its instance's leads to no one wing.
+  Instance:Browse(node.instanceMapID, not node.isForAll and node.door or nil)
   SetInstanceMode(true)
 end
 
 -- A right-click on the instance view: out to the world map, on the dungeon's entrance (the one
--- opened from the world map, else the player's own instance's). Inside an instance, the world
--- map then stays.
+-- opened from the world map, else the player's own instance's, the shown wing's door). Inside an
+-- instance, the world map then stays.
 function LeaveInstanceView()
   local entrance = Instance:IsBrowsing() and browsedEntrance or nil
   if Instance:IsAvailable() then
-    entrance = entrance or Places:GetDungeonEntrance(select(8, GetInstanceInfo()))
+    entrance = entrance or Places:GetDungeonEntrance(select(8, GetInstanceInfo()),
+      Instance:GetWingDoor())
     isWorldChosen = true
   end
   browsedEntrance = nil

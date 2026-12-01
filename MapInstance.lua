@@ -781,20 +781,31 @@ function Instance:HasMap(instanceMapID)
 end
 
 -- Shows a dungeon's map opened from the world map (its entrance), wherever the player is: of an
--- instance made of wings, the one last picked this session, else its first.
-function Instance:Browse(instanceMapID)
+-- instance made of wings, the wing the entrance's door leads to (its name after the colon), else
+-- the one last picked this session, else its first.
+function Instance:Browse(instanceMapID, door)
   isBrowsing = true
   local wing = chosenWings[instanceMapID]
-  if wing == nil then
-    for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
-      if row[1] == instanceMapID then
+  local first
+  for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
+    if row[1] == instanceMapID then
+      first = first or row
+      if door and row[2]:match(": (.+)$") == door then
         wing = row
         break
       end
     end
   end
+  if wing == nil then
+    wing = first
+  end
   ShowDungeon(GetDungeon(instanceMapID), wing or nil)
   view:Show()
+end
+
+-- Returns the shown wing's door (its name after the colon), or nil with no wing on show.
+function Instance:GetWingDoor()
+  return shownWing and shownWing[2]:match(": (.+)$") or nil
 end
 
 -- True while the view shows a dungeon opened from the world map, not the player's own instance.

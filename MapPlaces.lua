@@ -67,8 +67,10 @@ local RAID_PLAYERS = 20
 local townsfolkLayer, dungeonLayer, portLayer
 -- Kind key -> its entry in the lists above, and every kind in icon order.
 local kindsByKey, kindOrder = {}, {}
--- While building: the next data row of each list, and the buckets being filled.
+-- While building: the next data row of each list, the buckets being filled, and each instance's
+-- first door made (instance map ID -> node).
 local nextNpc, nextDungeon, npcBuckets, dungeonBuckets
+local firstDoors = {}
 -- The ports by their index in the data, for their destinations.
 local portNodes = {}
 local spotVector
@@ -119,11 +121,15 @@ local function GetOfferText(node)
   return text
 end
 
--- Returns a dungeon's name: the game's own for its instance, else the data's.
-local function GetDungeonName(node)
+-- Returns a dungeon entrance's name: the game's own for its instance, else the data's, and its
+-- door where the instance has several ("Dire Maul: North"), unless it stands for them all.
+local function GetDungeonName(node, isForAll)
   local name = node.instanceMapID ~= 0 and GetRealZoneText(node.instanceMapID)
   if not name or name == "" then
     name = node.name
+  end
+  if node.door ~= "" and not isForAll then
+    name = L["%s: %s"]:format(name, node.door)
   end
   return name
 end
@@ -161,9 +167,11 @@ local function MakeDungeonNode(row)
   end
   local isRaid = row[8] >= RAID_PLAYERS
   -- Points inside the instance (where its entrances lead, its creatures), from which the game
-  -- gives its map ("north west north west ...").
+  -- gives its map ("north west north west ..."). The door is "" for an instance's only one (and
+  -- in data built before doors).
   return { x = x, y = y, instanceMapID = row[4], name = row[5], minLevel = row[6],
     maxLevel = row[7], players = row[8], isRaid = isRaid, inside = row[9] or "",
+    door = row[10] or "",
     atlas = isRaid and Jukahama.Style.Map.RAID_ATLAS or Jukahama.Style.Map.DUNGEON_ATLAS }
 end
 
@@ -177,6 +185,32 @@ local function MakePortNode(row)
   local icons = Jukahama.Style.Map.PORT_ICONS
   return { x = x, y = y, portKind = row[4], faction = row[5], to = row[6], isPort = true,
     atlas = icons[row[5]] or icons.N }
+end
+
+-- Links a door to its instance's other doors: its gap (yards to the nearest door made before
+-- it, so it shows once zoomed in far enough to stand apart from them), and the instance's first
+-- door, which stands for them all until then, the levels of all its doors.
+local function LinkDoor(node)
+  if node.door == "" then
+    return
+  end
+  local first = firstDoors[node.instanceMapID]
+  if not first then
+    firstDoors[node.instanceMapID] = node
+    node.doorNodes, node.gapYards = { node }, math.huge
+    node.allMinLevel, node.allMaxLevel = node.minLevel, math.max(node.minLevel, node.maxLevel)
+    return
+  end
+  local gap = math.huge
+  for _, other in ipairs(first.doorNodes) do
+    gap = math.min(gap, math.sqrt((other.x - node.x) ^ 2 + (other.y - node.y) ^ 2))
+  end
+  node.gapYards = gap
+  first.gapYards = math.min(first.gapYards,
+    math.sqrt((first.x - node.x) ^ 2 + (first.y - node.y) ^ 2))
+  first.doorNodes[#first.doorNodes + 1] = node
+  first.allMinLevel = math.min(first.allMinLevel, node.minLevel)
+  first.allMaxLevel = math.max(first.allMaxLevel, node.maxLevel)
 end
 
 -- Makes the ports and links each to the ports it sails to.
@@ -232,6 +266,7 @@ local function Build(deadline)
   while nextDungeon <= #dungeons do
     local node = MakeDungeonNode(dungeons[nextDungeon])
     if node then
+      LinkDoor(node)
       ns.PointLayer:AddNode(dungeonBuckets, node)
       allNodes[#allNodes + 1] = node
     end
@@ -240,6 +275,7 @@ local function Build(deadline)
   townsfolkLayer:SetBuckets(npcBuckets)
   dungeonLayer:SetBuckets(dungeonBuckets)
   npcBuckets, dungeonBuckets, isBuilt = nil, nil, true
+  wipe(firstDoors)
   return true
 end
 
@@ -314,9 +350,23 @@ local function OnPortClick(_, node)
   end
 end
 
--- True when the legend shows dungeon entrances, or this one was picked in a search.
-local function IsDungeonShown(node)
-  return node == focusNode or Module.db.legend[Places.DUNGEONS.key]
+-- True when the legend shows dungeon entrances, or this one was picked in a search. Of an
+-- instance's doors, each shows once the zoom sets it an icon apart from the doors before it; the
+-- first always shows, noting whether it stands for doors not shown yet (for its tooltip).
+local function IsDungeonShown(node, yardsPerPixel)
+  if node == focusNode then
+    return true
+  end
+  if not Module.db.legend[Places.DUNGEONS.key] then
+    return false
+  end
+  local isApart = not node.gapYards
+    or yardsPerPixel * Module.db.iconSizes.places <= node.gapYards
+  if node.doorNodes then
+    node.isForAll = not isApart
+    return true
+  end
+  return isApart
 end
 
 -- Names a townsfolk node, what it offers and where, in a tooltip.
@@ -338,13 +388,16 @@ local function OnTownsfolkEnter(button, node)
   GameTooltip:Show()
 end
 
--- Names a dungeon entrance, its levels and size, in a tooltip.
+-- Names a dungeon entrance, its levels and size, in a tooltip (an instance's first door standing
+-- for them all: the instance and the levels of all its doors).
 local function OnDungeonEnter(button, node)
   GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-  GameTooltip:SetText(GetDungeonName(node))
+  local isForAll = node.isForAll and node ~= focusNode
+  GameTooltip:SetText(GetDungeonName(node, isForAll))
   if node.minLevel > 0 then
-    local maxLevel = math.max(node.minLevel, node.maxLevel)
-    GameTooltip:AddLine(L["Level %d-%d"]:format(node.minLevel, maxLevel), 1, 1, 1)
+    local minLevel = isForAll and node.allMinLevel or node.minLevel
+    local maxLevel = isForAll and node.allMaxLevel or math.max(node.minLevel, node.maxLevel)
+    GameTooltip:AddLine(L["Level %d-%d"]:format(minLevel, maxLevel), 1, 1, 1)
   end
   if node.players > 0 then
     GameTooltip:AddLine((node.isRaid and L["Raid (%d players)"] or L["Dungeon (%d players)"])
@@ -367,23 +420,38 @@ function Places:GetDungeonName(node)
   return GetDungeonName(node)
 end
 
--- Returns the dungeon entrance of an instance (its map table ID), or nil.
-function Places:GetDungeonEntrance(instanceMapID)
+-- Returns the dungeon entrance of an instance (its map table ID): the door named (a wing's name
+-- after the colon) when it has one, else its first; nil when there is none.
+function Places:GetDungeonEntrance(instanceMapID, door)
   Build()
+  local first
   for _, node in ipairs(allNodes) do
     if node.instanceMapID == instanceMapID and not node.isTownsfolk and not node.isPort then
-      return node
+      if node.door == door then
+        return node
+      end
+      first = first or node
     end
   end
+  return first
 end
 
--- Returns the atlas point of an instance's entrance (its map table ID) and whether it is a raid,
+-- Returns the atlas point of an instance's entrance (its map table ID; of one door, a wing's
+-- name after the colon, when given and the data has it, else its first) and whether it is a raid,
 -- straight from the data (no places are built, so it is cheap before the map has opened); nil
 -- when the data has none.
-function Places:FindDungeonSpot(instanceMapID)
+function Places:FindDungeonSpot(instanceMapID, door)
   local data = MapGenData and MapGenData.places
-  for _, row in ipairs(data and data.dungeons or {}) do
-    if row[4] == instanceMapID then
+  local rows = data and data.dungeons or {}
+  local hasDoor = false
+  for _, row in ipairs(rows) do
+    if row[4] == instanceMapID and row[10] == door then
+      hasDoor = true
+      break
+    end
+  end
+  for _, row in ipairs(rows) do
+    if row[4] == instanceMapID and (not hasDoor or row[10] == door) then
       local x, y = GetSpotAtlas(row[1], row[2], row[3])
       if x then
         return x, y, row[8] >= RAID_PLAYERS
@@ -479,8 +547,10 @@ function Places:Create(parent)
   townsfolkLayer = ns.PointLayer:Create(parent, metrics.FRAME_LEVELS.PLACES, {
     size = size, isShown = IsTownsfolkShown, onEnter = OnTownsfolkEnter, hasZoomLimits = true,
   })
+  -- An instance's doors show apart as the zoom allows, so they are listed per zoom.
   dungeonLayer = ns.PointLayer:Create(parent, metrics.FRAME_LEVELS.PLACES, {
     size = size, isShown = IsDungeonShown, onEnter = OnDungeonEnter, onClick = OnDungeonClick,
+    hasZoomLimits = true,
   })
   portLayer = ns.PointLayer:Create(parent, metrics.FRAME_LEVELS.PLACES, {
     size = size, isShown = IsPortShown, onEnter = OnPortEnter, onClick = OnPortClick,

@@ -133,12 +133,13 @@ function PreviewMixin:ShowQuest(questID, uiMapID, x, y, isWaypoint, level)
   return true
 end
 
--- Shows an instance's entrance (its map table ID) with the map's dungeon or raid icon, at MapGen
--- level `level`. Returns false when the map's data has no entrance for it. Once shown,
--- preview.uiMapID and preview.locationName are set as ShowQuest sets them.
-function PreviewMixin:ShowDungeon(instanceMapID, level)
+-- Shows an instance's entrance (its map table ID; of one of its doors, a wing's name after the
+-- colon, when given) with the map's dungeon or raid icon, at MapGen level `level`. Returns false
+-- when the map's data has no entrance for it. Once shown, preview.uiMapID and
+-- preview.locationName are set as ShowQuest sets them.
+function PreviewMixin:ShowDungeon(instanceMapID, level, door)
   self:ClearMarkers()
-  local x, y, isRaid = ns.Places:FindDungeonSpot(instanceMapID)
+  local x, y, isRaid = ns.Places:FindDungeonSpot(instanceMapID, door)
   if not x then
     return false
   end
