@@ -11,10 +11,11 @@ local abs, max, min = math.abs, math.max, math.min
 -- map data (MapGenData.dungeons, map-asset-instructions.md section 6b), every floor stacked, the
 -- picked one on top and the others dimmed beneath it, on parchment. It zooms with the wheel and
 -- pans with a drag, as the world map does. Its entrances and bosses are marked (the map data's
--- places), each on its floor, dimmed with it. With no position there is no player arrow and no
--- automatic floor: a stack of floor buttons picks it, and each dungeon's last pick is kept for
--- the session. An instance made of wings the game enters apart (the map data's places.wings:
--- Scarlet Monastery) shows one wing at a time, or all of them: a wing picker above the floor
+-- places), each on its floor, dimmed with it. The player's marker shows where
+-- MapInstancePosition.lua finds them in their own instance. There is no automatic floor: a stack
+-- of floor buttons picks it, and each dungeon's last pick is kept for the session. An instance
+-- made of wings the game enters apart (the map data's places.wings: Scarlet Monastery) shows
+-- one wing at a time, or all of them: a wing picker above the floor
 -- buttons chooses, the wing's own piece of the floor maps, its floors and markers only. The game
 -- does not say which wing the player is in, so the view opens on the last pick this session,
 -- else the whole instance.
@@ -32,8 +33,21 @@ local BOTTOM_SUBLEVEL = -8
 -- The module whose journal a boss marker opens on its boss (a soft link: without it, a boss
 -- marker only shows its name).
 local JOURNAL_MODULE = "WarbandJournal"
+-- The player's marker glides to each new fit rather than jumping: the share of the way it goes
+-- per second (exponential), and how far away (yards) a fit is a jump made at once (the first
+-- one, a port).
+local PLAYER_GLIDE_SPEED = 6
+local PLAYER_SNAP_YARDS = 60
 
 local view, floorPanel, wingPanel, markerLayer, parchment
+-- The player's marker (a group member's, in their class's colour), where MapInstancePosition.lua
+-- puts them in their own instance.
+local playerMarker
+-- Where the player's marker shows (floor map yards, east and south of the grid's corner), gliding
+-- to the fit; nil while it is hidden.
+local markerX, markerY
+-- Where the player's position fit starts in the shown dungeon (north, west, height): its middle.
+local seedNorth, seedWest, seedHeight
 -- How bright the floor maps and their parchment are drawn (the map's brightness setting).
 local brightness = 1
 -- The shown dungeon's entrance and boss markers, reused across dungeons, and how many are in use.
@@ -252,6 +266,26 @@ local function Place()
       -(marker.y - camY) / yardsPerPixel)
   end
   return isPending
+end
+
+-- Glides the player's marker towards where MapInstancePosition.lua last found them, so the fits'
+-- small differences do not shake it, or hides it while there is no point.
+local function PlacePlayer(elapsed)
+  local north, west = ns.InstancePosition:GetPosition()
+  playerMarker:SetShown(north ~= nil)
+  if not north then
+    markerX = nil
+    return
+  end
+  local x, y = shownDungeon.H - west, shownDungeon.H - north
+  if not markerX or abs(x - markerX) + abs(y - markerY) > PLAYER_SNAP_YARDS then
+    markerX, markerY = x, y
+  else
+    local step = min(1, elapsed * PLAYER_GLIDE_SPEED)
+    markerX, markerY = markerX + (x - markerX) * step, markerY + (y - markerY) * step
+  end
+  playerMarker:SetPoint("CENTER", view, "CENTER", (markerX - camX) / yardsPerPixel,
+    -(markerY - camY) / yardsPerPixel)
 end
 
 -- Returns how far in the zoom may go: past level 0's own detail, so small dungeons zoom too.
@@ -625,6 +659,9 @@ local function ShowDungeon(dungeon, wing)
     shownFloor = chosenFloors[shownView] or GetLargestFloor(dungeon)
     MeasureExtent(dungeon)
     camX, camY = (extent[1] + extent[3]) / 2, (extent[2] + extent[4]) / 2
+    local mainFloor = dungeon.floors[GetLargestFloor(dungeon)]
+    seedNorth, seedWest = dungeon.H - camY, dungeon.H - camX
+    seedHeight = (mainFloor.z_min + mainFloor.z_max) / 2
     yardsPerPixel, targetYardsPerPixel = math.huge, math.huge
     isDragging = false
     LayOutWingButtons()
@@ -711,11 +748,18 @@ local function OnViewMouseUp(_, mouseButton)
   end
 end
 
--- Pans with a drag, glides the zoom, and goes on building a level; called from the map's update
--- while the view shows.
+-- Finds the player in their own instance and places their marker; pans with a drag, glides the
+-- zoom, and goes on building a level. Called from the map's update while the view shows.
 function Instance:Update(elapsed)
   if not shownDungeon then
     return
+  end
+  -- The player's own instance: where they are, every update (not only as the camera moves).
+  if not isBrowsing then
+    ns.InstancePosition:Update(seedNorth, seedWest, seedHeight)
+    if yardsPerPixel ~= math.huge then
+      PlacePlayer(elapsed)
+    end
   end
   if isDragging then
     local x, y = GetCursorPosition()
@@ -750,6 +794,8 @@ end
 
 -- Shows the view for the player's instance, or keeps a dungeon opened from the world map.
 function Instance:Show()
+  local size = ns.module.db.iconSizes.groupMembers * Jukahama.Style.Map.INSTANCE_PLAYER_SCALE
+  playerMarker:SetSize(size, size)
   if not isBrowsing then
     local dungeon = GetDungeon(select(8, GetInstanceInfo()))
     if not dungeon then
@@ -785,6 +831,10 @@ end
 -- the one last picked this session, else its first.
 function Instance:Browse(instanceMapID, door)
   isBrowsing = true
+  -- Another dungeon than the player's: the player's own super-tracking back.
+  ns.InstancePosition:Stop()
+  playerMarker:Hide()
+  markerX = nil
   local wing = chosenWings[instanceMapID]
   local first
   for _, row in ipairs(MapGenData.places and MapGenData.places.wings or {}) do
@@ -876,6 +926,16 @@ function Instance:Create(parent)
   markerLayer = CreateFrame("Frame", nil, view)
   markerLayer:SetAllPoints()
   markerLayer:SetFrameLevel(view:GetFrameLevel() + 2)
+  -- Over the markers (one level over the marker on top), as on the world map.
+  local playerLayer = CreateFrame("Frame", nil, view)
+  playerLayer:SetAllPoints()
+  playerLayer:SetFrameLevel(markerLayer:GetFrameLevel() + 3)
+  playerMarker = playerLayer:CreateTexture(nil, "OVERLAY")
+  playerMarker:SetAtlas(Style.Atlases.GROUP_MEMBER)
+  -- UnitClassBase also returns the class's ID, which GetClassColor would take as its tint.
+  local classFile = UnitClassBase("player")
+  playerMarker:SetVertexColor(C_ClassColor.GetClassColor(classFile):GetRGB())
+  playerMarker:Hide()
   view:SetScript("OnSizeChanged", OnViewSizeChanged)
   -- Follows the game rendering portraits only while the view shows.
   view:HookScript("OnShow", function()
@@ -883,6 +943,8 @@ function Instance:Create(parent)
   end)
   view:HookScript("OnHide", function()
     ns.module:UnregisterEvent("PORTRAITS_UPDATED")
+    -- Closed, or back on the world map: the player's own super-tracking back.
+    ns.InstancePosition:Stop()
   end)
   view:SetScript("OnMouseWheel", OnViewWheel)
   view:SetScript("OnMouseDown", OnViewMouseDown)

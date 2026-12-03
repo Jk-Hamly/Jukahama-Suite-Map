@@ -785,6 +785,19 @@ end
 -- every opening centres on the player and follows them.
 function FinishOpening()
   local start = debugprofilestop()
+  -- The camera first: every later update draws from it.
+  if not yardsPerPixel then
+    OnMapSizeChanged()
+    local bounds = Data.bounds
+    camX, camY = (bounds[1] + bounds[3]) / 2, (bounds[2] + bounds[4]) / 2
+    yardsPerPixel = Data.maps[1].levels[OPEN_LEVEL].ypp
+    targetYardsPerPixel = yardsPerPixel
+    if not MoveToPlayer() then
+      yardsPerPixel, targetYardsPerPixel = maxYardsPerPixel, maxYardsPerPixel
+    end
+  elseif closedAt and GetTime() - closedAt > RECENTER_AFTER_CLOSE_SECONDS then
+    MoveToPlayer()
+  end
   -- One pulse as the map opens, to show where the player is; a ring still showing from the last
   -- opening fades in again with the map.
   StartPulse(false)
@@ -798,18 +811,6 @@ function FinishOpening()
   Markers:SetActive(true)
   Quests:SetActive(true)
   ApplyFade()
-  if not yardsPerPixel then
-    OnMapSizeChanged()
-    local bounds = Data.bounds
-    camX, camY = (bounds[1] + bounds[3]) / 2, (bounds[2] + bounds[4]) / 2
-    yardsPerPixel = Data.maps[1].levels[OPEN_LEVEL].ypp
-    targetYardsPerPixel = yardsPerPixel
-    if not MoveToPlayer() then
-      yardsPerPixel, targetYardsPerPixel = maxYardsPerPixel, maxYardsPerPixel
-    end
-  elseif closedAt and GetTime() - closedAt > RECENTER_AFTER_CLOSE_SECONDS then
-    MoveToPlayer()
-  end
   if Module.db.followOnOpen and MoveToPlayer() then
     SetFollowing(true)
   end
