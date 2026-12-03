@@ -92,6 +92,12 @@ function PointLayer:FadeIn(frame, alpha)
   fade.alpha:SetToAlpha(alpha)
   frame:SetAlpha(0)
   frame:Show()
+  -- An icon its addon keeps hidden (Questie's FakeHide makes Show only a note) gets no fade: left
+  -- clear, it would stay invisible once its addon shows it again.
+  if not frame:IsShown() then
+    frame:SetAlpha(alpha)
+    return
+  end
   fade:Play()
 end
 
@@ -99,6 +105,9 @@ end
 -- runs once it is hidden, at once for an icon already hidden.
 function PointLayer:FadeOut(frame, onDone)
   if not frame:IsShown() then
+    -- Hidden by its addon (Questie's FakeHide makes Hide only a note): noted as hidden, so its
+    -- addon does not show it again away from its spot.
+    frame:Hide()
     if onDone then
       onDone(frame)
     end

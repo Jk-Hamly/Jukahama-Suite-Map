@@ -232,8 +232,9 @@ local function UpdateIcon(icon, info, isNear)
   if isShown then
     if not info.isShown then
       local PointLayer = ns.PointLayer
-      local alpha = PointLayer:IsFadingOut(icon) and icon.fadeAlpha or icon:GetAlpha()
-      PointLayer:FadeIn(icon, alpha)
+      -- Mid-fade, its own alpha is the one kept aside (a fade in starts it clear).
+      local isFading = PointLayer:IsFadingOut(icon) or icon.fadeIn and icon.fadeIn:IsPlaying()
+      PointLayer:FadeIn(icon, isFading and icon.fadeAlpha or icon:GetAlpha())
     end
   elseif info.isShown ~= false then
     if info.isShown == nil then
