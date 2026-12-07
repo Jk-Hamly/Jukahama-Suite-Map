@@ -5,7 +5,8 @@ local GameTooltip = GameTooltip
 local UnitName = UnitName
 
 -- The player's party or raid members on the map: a class-coloured blip each, named in a tooltip
--- while the cursor is over it.
+-- while the cursor is over it, with a larger copy of it pulsing in onto it every
+-- Style.Map.GROUP_PULSE_INTERVAL seconds, so the eye finds it.
 local Group = {}
 ns.Group = Group
 
@@ -21,6 +22,44 @@ function Group:Create(parent)
   overlay = parent
 end
 
+-- Creates a blip's pulse: a larger copy of the blip, shrinking onto it from
+-- PLAYER_PULSE_START_SCALE times its size while it fades in then out, as the player's ring
+-- pulses, repeating.
+local function CreatePulse(blip)
+  local Style = Jukahama.Style
+  local metrics = Style.Map
+  local pulse = overlay:CreateTexture(nil, "ARTWORK")
+  pulse:SetAtlas(Style.Atlases.GROUP_MEMBER)
+  pulse:SetPoint("CENTER", blip)
+  -- Unseen between pulses: the animation shows it while it plays.
+  pulse:SetAlpha(0)
+  local seconds = metrics.PLAYER_PULSE_SECONDS
+  local half = seconds / 2
+  local delay = math.max(0, metrics.GROUP_PULSE_INTERVAL - seconds)
+  local animation = pulse:CreateAnimationGroup()
+  animation:SetLooping("REPEAT")
+  local shrink = animation:CreateAnimation("Scale")
+  shrink:SetScaleFrom(metrics.PLAYER_PULSE_START_SCALE, metrics.PLAYER_PULSE_START_SCALE)
+  shrink:SetScaleTo(1, 1)
+  shrink:SetDuration(seconds)
+  shrink:SetSmoothing("OUT")
+  shrink:SetStartDelay(delay)
+  local fadeIn = animation:CreateAnimation("Alpha")
+  fadeIn:SetFromAlpha(0)
+  fadeIn:SetToAlpha(1)
+  fadeIn:SetDuration(half)
+  fadeIn:SetStartDelay(delay)
+  -- Ends fully clear, so the ring is never seen at its starting size as the pulse starts over.
+  local fadeOut = animation:CreateAnimation("Alpha")
+  fadeOut:SetFromAlpha(1)
+  fadeOut:SetToAlpha(0)
+  fadeOut:SetDuration(half)
+  fadeOut:SetStartDelay(delay + half)
+  animation:Play()
+  pulse.animation = animation
+  return pulse
+end
+
 -- Returns blip number index, made the first time the group is that large.
 local function GetBlip(index)
   local blip = blips[index]
@@ -28,8 +67,11 @@ local function GetBlip(index)
     local Style = Jukahama.Style
     blip = overlay:CreateTexture(nil, "OVERLAY")
     blip:SetAtlas(Style.Atlases.GROUP_MEMBER)
+    blip.pulse = CreatePulse(blip)
     local size = ns.module.db.iconSizes.groupMembers
     blip:SetSize(size, size)
+    blip.pulse:SetSize(size * Jukahama.Style.Map.GROUP_PULSE_SCALE,
+      size * Jukahama.Style.Map.GROUP_PULSE_SCALE)
     blips[index] = blip
   end
   return blip
@@ -56,10 +98,12 @@ function Group.UpdateRoster()
       else
         blip:SetVertexColor(1, 1, 1)
       end
+      blip.pulse:SetVertexColor(blip:GetVertexColor())
     end
   end
   for i = memberCount + 1, #blips do
     blips[i]:Hide()
+    blips[i].pulse:Hide()
   end
   hoveredMask = -1
 end
@@ -68,6 +112,8 @@ end
 function Group:SetBlipSize(size)
   for _, blip in ipairs(blips) do
     blip:SetSize(size, size)
+    blip.pulse:SetSize(size * Jukahama.Style.Map.GROUP_PULSE_SCALE,
+      size * Jukahama.Style.Map.GROUP_PULSE_SCALE)
   end
 end
 
@@ -103,6 +149,13 @@ function Group:Update(camX, camY, yardsPerPixel, width, height)
         height)
     else
       blip:Hide()
+    end
+    local pulse = blip.pulse
+    local isPulsing = x ~= nil and ns.module.db.groupPulse
+    pulse:SetShown(isPulsing)
+    -- Hiding (the blip off the map, or the map closed) can stop the pulse: start it again.
+    if isPulsing and not pulse.animation:IsPlaying() then
+      pulse.animation:Play()
     end
   end
 end

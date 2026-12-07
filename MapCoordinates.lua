@@ -4,20 +4,29 @@ local Jukahama = Jukahama
 local L = Jukahama.L
 
 local floor = math.floor
+local UnitPosition = UnitPosition
 
 -- Text over the map's bottom-left corner: the zone under the cursor with its level range, and the
 -- player's and the cursor's zone coordinates (0-100, as on Blizzard's zone maps).
 local Coordinates = {}
 ns.Coordinates = Coordinates
 
--- Coordinates are shown to one decimal place; a change smaller than that leaves the text alone.
+-- Coordinates are kept in tenths; they are shown to the decimal places set (coordinateDecimals),
+-- and a change smaller than a tenth leaves the text alone.
 local PRECISION = 10
 local NO_VALUE = "-"
+-- The coordinates' format for each number of decimal places.
+local FORMATS = { [0] = "%.0f, %.0f", [1] = "%.1f, %.1f" }
 
 local zoneText, coordinatesText
 -- What is on show (coordinates in tenths), to skip setting the same text again.
 local shownZone, shownZoneMap, shownPlayerX, shownPlayerY, shownCursorX, shownCursorY
--- The game's zone map ID -> its level range as shown (" (10-20)", or "" without one).
+-- The last positions asked about and their answers in tenths: the player's world position, and
+-- the cursor's atlas point. Asking the game makes new tables, so it is asked only on a change.
+local askedWorldX, askedWorldY, playerTenthsX, playerTenthsY
+local askedCursorX, askedCursorY, cursorZoneMap, cursorTenthsX, cursorTenthsY
+-- The game's zone map ID -> its level range as shown before the zone's name ("[10-20] ", or ""
+-- without one).
 local levelTexts = {}
 
 -- Returns a zone map position (0-1) in tenths of a coordinate, or nil without one.
@@ -34,7 +43,7 @@ local function FormatTenths(x, y)
   if not x then
     return NO_VALUE
   end
-  return ("%.1f, %.1f"):format(x / PRECISION, y / PRECISION)
+  return FORMATS[ns.module.db.coordinateDecimals]:format(x / PRECISION, y / PRECISION)
 end
 
 -- Returns a zone map's level range as shown after its name, worked out once per map.
@@ -48,9 +57,9 @@ local function GetLevelText(uiMapID)
     if not maxLevel or maxLevel <= 0 then
       text = ""
     elseif minLevel == maxLevel then
-      text = L[" (%d)"]:format(maxLevel)
+      text = L["[%d] "]:format(maxLevel)
     else
-      text = L[" (%d-%d)"]:format(minLevel, maxLevel)
+      text = L["[%d-%d] "]:format(minLevel, maxLevel)
     end
     levelTexts[uiMapID] = text
   end
@@ -85,8 +94,7 @@ function Coordinates:Create(parent)
   coordinatesText = Style:CreateText(panel, "SMALL")
   coordinatesText:SetPoint("BOTTOMLEFT", metrics.EDGE_OFFSET, metrics.EDGE_OFFSET)
   zoneText = Style:CreateText(panel, "BODY")
-  zoneText:SetPoint("BOTTOMLEFT", coordinatesText, "TOPLEFT", 0, metrics.LEGEND_GAP)
-  shownPlayerX = false
+  Coordinates:ApplySettings()
   return panel
 end
 
@@ -94,16 +102,26 @@ end
 -- the player's coordinates, and the cursor's at atlas point (cursorX, cursorY), or a dash for the
 -- cursor when cursorX is nil (off the map).
 function Coordinates:Update(cursorX, cursorY, zone)
-  local playerX, playerY = ToTenths(GetPlayerZonePosition())
-  local zoneMap, atX, atY
-  if cursorX then
-    local position
-    zoneMap, position = GetCursorZonePosition(cursorX, cursorY)
-    atX, atY = ToTenths(position)
+  -- UnitPosition makes no table; without it (in an instance) the player's map is asked each time.
+  local worldY, worldX = UnitPosition("player")
+  if not worldX or worldX ~= askedWorldX or worldY ~= askedWorldY then
+    askedWorldX, askedWorldY = worldX, worldY
+    playerTenthsX, playerTenthsY = ToTenths(GetPlayerZonePosition())
   end
+  local playerX, playerY = playerTenthsX, playerTenthsY
+  if cursorX ~= askedCursorX or cursorY ~= askedCursorY then
+    askedCursorX, askedCursorY = cursorX, cursorY
+    cursorZoneMap, cursorTenthsX, cursorTenthsY = nil, nil, nil
+    if cursorX then
+      local position
+      cursorZoneMap, position = GetCursorZonePosition(cursorX, cursorY)
+      cursorTenthsX, cursorTenthsY = ToTenths(position)
+    end
+  end
+  local zoneMap, atX, atY = cursorZoneMap, cursorTenthsX, cursorTenthsY
   if zone ~= shownZone or zoneMap ~= shownZoneMap then
     shownZone, shownZoneMap = zone, zoneMap
-    zoneText:SetText(zone and zone .. GetLevelText(zoneMap) or "")
+    zoneText:SetText(zone and GetLevelText(zoneMap) .. zone or "")
   end
   if playerX == shownPlayerX and playerY == shownPlayerY and atX == shownCursorX
       and atY == shownCursorY then
@@ -112,6 +130,23 @@ function Coordinates:Update(cursorX, cursorY, zone)
   shownPlayerX, shownPlayerY, shownCursorX, shownCursorY = playerX, playerY, atX, atY
   coordinatesText:SetText(L["Player: %s   Cursor: %s"]:format(FormatTenths(playerX, playerY),
     FormatTenths(atX, atY)))
+end
+
+-- Shows or hides the coordinates line (showCoordinates), and writes it again for the decimal
+-- places set.
+function Coordinates:ApplySettings()
+  local isShown = ns.module.db.showCoordinates
+  local metrics = Jukahama.Style.Map
+  coordinatesText:SetShown(isShown)
+  -- The zone name takes the coordinates' place when they are hidden.
+  zoneText:ClearAllPoints()
+  if isShown then
+    zoneText:SetPoint("BOTTOMLEFT", coordinatesText, "TOPLEFT", 0, metrics.LEGEND_GAP)
+  else
+    zoneText:SetPoint("BOTTOMLEFT", coordinatesText:GetParent(), "BOTTOMLEFT",
+      metrics.EDGE_OFFSET, metrics.EDGE_OFFSET)
+  end
+  shownPlayerX = false
 end
 
 -- Shows two lines of its own in place of the zone and coordinates (the instance view's dungeon

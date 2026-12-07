@@ -11,13 +11,12 @@ local GetTime = GetTime
 -- Each map's tiles at one level sit on a canvas frame at fixed spots in that level's pixels, so
 -- panning moves one canvas and zooming rescales it; textures are only made or released as tiles
 -- enter or leave the view.
--- A new level fades in over the previous one once its tiles have loaded.
+-- A new level fades in over the previous one once its tiles have loaded. The caves (a layer that
+-- is not opaque) show only zoomed in to the renderer's cave limit (Tiles:SetCaveLimit, by default
+-- Style.Map.CAVE_MAX_YARDS_PER_PIXEL), fading in and out as the zoom crosses it, and each cave
+-- tile fades in as it loads.
 local Tiles = {}
 ns.Tiles = Tiles
-
--- Caves are hidden once drawn below this scale: they vanish there anyway, and it keeps a
--- zoomed-out world view to the 512px surface tiles.
-local MIN_OVERLAY_SCALE = 0.5
 -- Seconds a new detail level takes to fade in over the one it replaces.
 local FADE_SECONDS = 0.15
 -- Tiles out of view are kept this many tiles beyond the edge before they are released.
@@ -66,6 +65,7 @@ end
 
 -- Hides a released tile and drops its file, so the game can unload a texture nothing shows.
 local function ResetTile(_, texture)
+  texture:GetParent().renderer.fadingTiles[texture] = nil
   texture:Hide()
   texture:ClearAllPoints()
   texture:SetTexture(nil)
@@ -179,6 +179,14 @@ local function FillStep(canvas, step, viewStep, x0, y0, x1, y1, margin, deadline
           texture:SetPoint("TOPLEFT", canvas, "TOPLEFT", tileX * size, -tileY * size)
           texture:SetSize(size, size)
           texture:SetVertexColor(dim, dim, dim)
+          if layer.opaque then
+            texture:SetAlpha(1)
+          else
+            -- A cave tile fades in once loaded (UpdateCaveFades).
+            texture.fadeStart, texture.ownAlpha = nil, 0
+            texture:SetAlpha(0)
+            canvas.renderer.fadingTiles[texture] = true
+          end
           texture:Show()
           tiles[index] = texture
         end
@@ -345,9 +353,10 @@ local function FillCanvasStep(renderer, canvas, index, viewStep, isMiddleOnly, d
     isWholePass)
   local layer = canvas.map.layers[viewStep.layer]
   local step = GetStep(canvas, index)
-  -- A layer may have no tiles at a level (MapGen's caves did not always reach every level).
-  if not (layer.tiles[canvas.level] and (layer.opaque or canvas.scale >= MIN_OVERLAY_SCALE)) then
-    if next(step.tiles) then
+  -- A layer may have no tiles at a level (MapGen's caves did not always reach every level), and
+  -- caves show only zoomed in far enough; ones fading out stay until they have.
+  if not (layer.tiles[canvas.level] and (layer.opaque or renderer.showsCaves)) then
+    if next(step.tiles) and (layer.opaque or renderer.caveAlpha == 0) then
       ClearStep(step)
     end
     return
@@ -394,8 +403,11 @@ end
 -- Creates a tile renderer drawing into parent, which should clip its children. keepsCoarsest
 -- keeps the coarsest level loaded over the whole world while shown (see FillCanvasStep).
 function Tiles:Create(parent, keepsCoarsest)
+  -- The caves: whether the zoom shows them, how far faded in they are as a whole, the time of the
+  -- last draw (for the fade), and the cave tiles still fading in as they load.
   local renderer = { parent = parent, canvases = {}, mapStates = {}, isPending = false,
-    keepsCoarsest = keepsCoarsest, brightness = 1 }
+    keepsCoarsest = keepsCoarsest, brightness = 1, showsCaves = false, caveAlpha = 0,
+    fadingTiles = {}, caveMaxYardsPerPixel = Jukahama.Style.Map.CAVE_MAX_YARDS_PER_PIXEL }
   -- Per map, by its index in Data.maps: the canvas at the level on show, the one below it while
   -- that one loads, the next coarser level's at the view's edges, and the coarsest under all.
   for i = 1, #ns.Data.maps do
@@ -443,6 +455,11 @@ function Tiles:Clear(renderer)
   end
 end
 
+-- Sets the most zoomed-out view (yards per pixel) a renderer shows caves at, from the next Draw.
+function Tiles:SetCaveLimit(renderer, yardsPerPixel)
+  renderer.caveMaxYardsPerPixel = yardsPerPixel
+end
+
 -- Sets how bright a renderer draws its tiles (1 as made, less darker), for tiles made from now
 -- on; Tiles:SetView with the view on show applies it to those already drawn.
 function Tiles:SetBrightness(renderer, brightness)
@@ -471,12 +488,58 @@ function Tiles:SetView(renderer, view)
   end
 end
 
+-- Fades the caves as a whole toward shown (the zoom within the renderer's cave limit)
+-- or hidden, and each cave tile in as it loads; sets every cave tile's alpha to both. Returns true
+-- while either fade is under way.
+local function UpdateCaveFades(renderer, yardsPerPixel, now)
+  local metrics = Jukahama.Style.Map
+  renderer.showsCaves = yardsPerPixel <= renderer.caveMaxYardsPerPixel
+  local elapsed = renderer.drawnAt and now - renderer.drawnAt or 0
+  renderer.drawnAt = now
+  local target = renderer.showsCaves and 1 or 0
+  local alpha = renderer.caveAlpha
+  local step = elapsed / metrics.CAVE_FADE_SECONDS
+  local newAlpha = target > alpha and math.min(target, alpha + step)
+    or math.max(target, alpha - step)
+  renderer.caveAlpha = newAlpha
+  local fading = renderer.fadingTiles
+  for texture in pairs(fading) do
+    if not texture.fadeStart and texture:IsObjectLoaded() then
+      texture.fadeStart = now
+    end
+    if texture.fadeStart then
+      texture.ownAlpha = math.min(1, (now - texture.fadeStart) / metrics.CAVE_FADE_SECONDS)
+      if texture.ownAlpha >= 1 then
+        fading[texture] = nil
+      end
+    end
+    texture:SetAlpha(texture.ownAlpha * newAlpha)
+  end
+  if newAlpha ~= alpha then
+    for map, byLevel in pairs(renderer.canvases) do
+      for _, canvas in pairs(byLevel) do
+        for _, canvasStep in pairs(canvas.steps) do
+          local layer = canvasStep.layer and map.layers[canvasStep.layer]
+          if layer and not layer.opaque then
+            for _, texture in pairs(canvasStep.tiles) do
+              texture:SetAlpha(texture.ownAlpha * newAlpha)
+            end
+          end
+        end
+      end
+    end
+  end
+  return newAlpha ~= target or next(fading) ~= nil
+end
+
 -- Draws the world centred on atlas point (camX, camY) at yardsPerPixel, into a parent of the
 -- given size, using the layers of view (a key of map.views). Tiles are made only until deadline
 -- (a debugprofilestop time); a view needing more (a first open, a new detail level) fills in
 -- over the next frames, surface first, so opening and zooming never stall.
 function Tiles:Draw(renderer, camX, camY, yardsPerPixel, view, width, height, deadline)
   local maps = ns.Data.maps
+  local now = GetTime()
+  local isCaveFading = UpdateCaveFades(renderer, yardsPerPixel, now)
   for mapIndex, map in ipairs(maps) do
     local mapState = renderer.mapStates[mapIndex]
     local level = renderer.forcedLevel and math.min(renderer.forcedLevel, #map.levels)
@@ -545,8 +608,8 @@ function Tiles:Draw(renderer, camX, camY, yardsPerPixel, view, width, height, de
     end
   end
 
-  local now = GetTime()
-  local isPending = false
+  -- Cave tiles made by this draw start fading in on the next.
+  local isPending = isCaveFading or next(renderer.fadingTiles) ~= nil
   for _, mapState in ipairs(renderer.mapStates) do
     -- A map still showing its coarse first level is pending until the zoom's own level is in; a
     -- canvas whose view ran out of time is pending however finished it was before.

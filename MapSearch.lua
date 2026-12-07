@@ -198,8 +198,8 @@ function Search:Create(parent, select, origin)
   local Style = Jukahama.Style
   local metrics = Style.Map
   getOrigin = origin
-  panel = Style:CreateSuggestionSearch(parent, metrics.SEARCH_PADDING, L["Search for a place"],
-    FindMatches, DescribePlace, select)
+  panel = Style:CreateSuggestionSearch(parent, metrics.SEARCH_PADDING,
+    L["Search for a location, NPC, or objective"], FindMatches, DescribePlace, select)
   panel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -metrics.EDGE_OFFSET)
   panel:SetWidth(metrics.SEARCH_WIDTH)
   panel:SetFrameLevel(parent:GetFrameLevel() + metrics.FRAME_LEVELS.CONTROLS)

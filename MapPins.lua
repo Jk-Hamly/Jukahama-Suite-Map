@@ -57,6 +57,8 @@ local buckets, nearBuckets = {}, {}
 -- Near buckets whose icons are still to be placed for the current zoom, middle first.
 local placeQueue, placeIndex = {}, 1
 local middleColumn, middleRow = 0, 0
+-- Bucket key -> its squared distance from the middle bucket, worked out once per sort.
+local bucketDistance = {}
 -- Icons whose library entry changed and are yet to be taken over, moved or given back.
 local pending = {}
 local drawnYardsPerPixel
@@ -440,11 +442,9 @@ function Pins:Watch()
   hooksecurefunc(WorldMapFrame, "AddDataProvider", OnDataProviderAdded)
 end
 
--- Orders bucket keys by distance from the middle of the view.
+-- Orders bucket keys by distance from the middle of the view (bucketDistance).
 local function CompareByDistance(a, b)
-  local columnA, rowA = a % BUCKET_ROW - middleColumn, floor(a / BUCKET_ROW) - middleRow
-  local columnB, rowB = b % BUCKET_ROW - middleColumn, floor(b / BUCKET_ROW) - middleRow
-  return columnA * columnA + rowA * rowA < columnB * columnB + rowB * rowB
+  return bucketDistance[a] < bucketDistance[b]
 end
 
 -- Creates the layer the icons are drawn on, between the map's tiles and the player arrow.
@@ -568,7 +568,10 @@ function Pins:Draw(camX, camY, yardsPerPixel, width, height, deadline)
       local bucket = buckets[key]
       if bucket then
         for icon in pairs(bucket) do
-          UpdateIcon(icon, infos[icon], false)
+          local info = infos[icon]
+          -- Placed again for whatever zoom it next comes near at.
+          info.placedAt = nil
+          UpdateIcon(icon, info, false)
         end
       end
     end
@@ -592,18 +595,37 @@ function Pins:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   end
   if isZoomChanged then
     middleColumn, middleRow = GetBucket(camX, camY)
+    for i = 1, #placeQueue do
+      local key = placeQueue[i]
+      local column, row = key % BUCKET_ROW - middleColumn, floor(key / BUCKET_ROW) - middleRow
+      bucketDistance[key] = column * column + row * row
+    end
     table.sort(placeQueue, CompareByDistance)
   end
 
+  -- The deadline is checked per icon, as one bucket can hold hundreds (Questie's); a bucket cut
+  -- short is carried on next frame, skipping the icons already placed for this zoom.
   while placeIndex <= #placeQueue and debugprofilestop() <= deadline do
     local key = placeQueue[placeIndex]
-    placeIndex = placeIndex + 1
     local bucket = buckets[key]
+    local isDone = true
     if bucket and nearBuckets[key] then
       for icon in pairs(bucket) do
-        UpdateIcon(icon, infos[icon], true)
+        local info = infos[icon]
+        if info.placedAt ~= drawnYardsPerPixel then
+          if debugprofilestop() > deadline then
+            isDone = false
+            break
+          end
+          UpdateIcon(icon, info, true)
+          info.placedAt = drawnYardsPerPixel
+        end
       end
     end
+    if not isDone then
+      break
+    end
+    placeIndex = placeIndex + 1
   end
   if placeIndex > #placeQueue then
     wipe(placeQueue)

@@ -52,7 +52,7 @@ local rowPool = { checkbox = {}, heading = {} }
 
 -- Names a place in a tooltip, with where a port leads.
 local function OnPointEnter(button)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(button.name)
   if button.description and button.description ~= "" then
     GameTooltip:AddLine(button.description, 1, 1, 1, true)
@@ -240,8 +240,11 @@ function Legend:Draw(camX, camY, yardsPerPixel, width, height, deadline)
     -(height / 2 - camY / yardsPerPixel))
   if yardsPerPixel ~= drawnYardsPerPixel then
     drawnYardsPerPixel = yardsPerPixel
+    -- Only the icons on show (fading out ones too): a hidden one is placed as it fades in.
     for _, point in ipairs(points) do
-      PlacePoint(point)
+      if point.button:IsShown() then
+        PlacePoint(point)
+      end
     end
     local isHidden = yardsPerPixel > Module:GetZoomLimit("travel")
     if isHidden ~= isZoomHidden then
@@ -268,7 +271,7 @@ local function GetAddons()
   return names
 end
 
--- Returns the legend's sections: { label, kinds }.
+-- Returns the legend's columns, each its sections top to bottom: { label, kinds }.
 local function GetSections()
   local Places = ns.Places
   local icons = Jukahama.Style.Map.PLACE_ICONS
@@ -296,11 +299,10 @@ local function GetSections()
     addons[#addons + 1] = { addon = name, label = L[name], texture = icon or nil }
   end
   return {
-    { label = L["Travel"], kinds = travel },
-    { label = L["Townsfolk"], kinds = townsfolk },
-    { label = L["Trainers"], kinds = trainers },
-    { label = L["Vendors"], kinds = WithIcons(Places.VENDORS) },
-    { label = L["Other addons' icons"], kinds = addons },
+    { { label = L["Travel"], kinds = travel }, { label = L["Townsfolk"], kinds = townsfolk } },
+    { { label = L["Trainers"], kinds = trainers },
+      { label = L["Vendors"], kinds = WithIcons(Places.VENDORS) } },
+    { { label = L["Other addons' icons"], kinds = addons } },
   }
 end
 
@@ -379,35 +381,41 @@ local function ShowKindRow(row, kind, x, y)
   return metrics.LEGEND_ROW_HEIGHT + labelWidth
 end
 
--- Lays the panel out: a column per section, left to right in the sections' order, each its
--- heading and then a checkbox per kind.
+-- Lays the panel out: its columns left to right, each its sections top to bottom, a section its
+-- heading and then a checkbox per kind; a section with no kinds (no addons' icons yet), and a
+-- column left with none, is left out.
 local function LayoutPanel()
   local metrics = Jukahama.Style.Map
   local padding, rowHeight, gap = metrics.SEARCH_PADDING, metrics.LEGEND_ROW_HEIGHT,
     metrics.LEGEND_GAP
   local x, height = 0, 0
   local headings, checkboxes = 0, 0
-  for _, section in ipairs(GetSections()) do
-    if #section.kinds > 0 then
-      if headings > 0 then
-        x = x + metrics.LEGEND_COLUMN_GAP
+  for _, column in ipairs(GetSections()) do
+    local width, y = 0, 0
+    for _, section in ipairs(column) do
+      if #section.kinds > 0 then
+        if width == 0 and headings > 0 then
+          x = x + metrics.LEGEND_COLUMN_GAP
+        elseif y > 0 then
+          y = y + metrics.LEGEND_SECTION_GAP
+        end
+        headings = headings + 1
+        local heading = AcquireRow("heading", headings)
+        heading:ClearAllPoints()
+        heading:SetPoint("TOPLEFT", panel.content, "TOPLEFT", x, -(y + gap))
+        heading:SetText(section.label)
+        heading:Show()
+        width = math.max(width, heading:GetStringWidth())
+        y = y + gap + heading:GetStringHeight() + gap
+        for _, kind in ipairs(section.kinds) do
+          checkboxes = checkboxes + 1
+          width = math.max(width, ShowKindRow(AcquireRow("checkbox", checkboxes), kind, x, y))
+          y = y + rowHeight + metrics.LEGEND_ROW_SPACING
+        end
       end
-      headings = headings + 1
-      local heading = AcquireRow("heading", headings)
-      heading:ClearAllPoints()
-      heading:SetPoint("TOPLEFT", panel.content, "TOPLEFT", x, -gap)
-      heading:SetText(section.label)
-      heading:Show()
-      local width = heading:GetStringWidth()
-      local y = gap + heading:GetStringHeight() + gap
-      for _, kind in ipairs(section.kinds) do
-        checkboxes = checkboxes + 1
-        width = math.max(width, ShowKindRow(AcquireRow("checkbox", checkboxes), kind, x, y))
-        y = y + rowHeight + metrics.LEGEND_ROW_SPACING
-      end
-      x = x + width
-      height = math.max(height, y)
     end
+    x = x + width
+    height = math.max(height, y)
   end
   for i = headings + 1, #rowPool.heading do
     rowPool.heading[i]:Hide()
@@ -431,6 +439,9 @@ function Legend:ApplySettings()
     local button = point.button
     local isOnShow = button:IsShown() and not ns.PointLayer:IsFadingOut(button)
     if isShown and not isOnShow then
+      if drawnYardsPerPixel then
+        PlacePoint(point)
+      end
       ns.PointLayer:FadeIn(button, 1)
     elseif not isShown and isOnShow then
       ns.PointLayer:FadeOut(button)
@@ -445,14 +456,15 @@ function Legend:ApplySettings()
   end
 end
 
--- Creates the legend panel above anchor (the legend button, in the map's bottom-right corner): a
--- column per section, each a heading and a checkbox per kind with that kind's icon.
+-- Creates the legend panel left of anchor (the legend button, in the map's bottom-right corner),
+-- its bottom-right corner level with the button's foot: a
+-- three columns of sections (LayoutPanel), each a heading and a checkbox per kind with its icon.
 local function CreatePanel(parent, anchor)
   local Style = Jukahama.Style
   local metrics = Style.Map
   local padding, gap = metrics.SEARCH_PADDING, metrics.LEGEND_GAP
   panel = CreateFrame("Frame", nil, parent, Style.Templates.FLOATING_PANEL)
-  panel:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, Style.Layout.SPACING)
+  panel:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -Style.Layout.SPACING, 0)
   -- Closed with the map.
   Style:RegisterPopup(panel)
   panel:SetFrameLevel(anchor:GetFrameLevel() + metrics.PANEL_LEVEL_OFFSET)
@@ -491,9 +503,16 @@ function Legend:SetPlaceSize(size)
   end
 end
 
--- Opens or closes the legend panel.
+-- Opens or closes the legend panel, with the suite's on and off click sounds.
 function Legend:TogglePanel()
-  panel:SetShown(not panel:IsShown())
+  local isShown = not panel:IsShown()
+  -- One menu open on the map at a time: opening this closes any other.
+  if isShown then
+    Jukahama.Style:ClosePopupsIn(panel:GetParent())
+  end
+  panel:SetShown(isShown)
+  local sounds = Jukahama.Style.ClickSounds
+  C_Sound.PlaySound(isShown and sounds.ON or sounds.OFF)
 end
 
 -- Shows or hides one kind of place on the map.

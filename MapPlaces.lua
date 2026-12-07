@@ -297,7 +297,7 @@ local function IsTownsfolkShown(node, yardsPerPixel)
   local icons = Jukahama.Style.Map.PLACE_ICONS
   for _, kind in ipairs(kindOrder) do
     if node.kinds[kind.key] and (isFocus or shown[kind.key]
-        and yardsPerPixel <= Module:GetZoomLimit(kind.group)) then
+        and yardsPerPixel <= kind.zoomLimit) then
       local icon = icons[kind.key]
       node.atlas, node.texture = icon.atlas, icon.texture
       node.texCoord = icon.texture and Jukahama.Style.Map.ICON_TEXCOORD or nil
@@ -328,7 +328,7 @@ end
 
 -- Names a port, where it is and where it sails to, in a tooltip.
 local function OnPortEnter(button, node)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(PORT_NAMES[node.portKind] or node.portKind)
   local zone = GetZoneName(node)
   if zone then
@@ -371,7 +371,7 @@ end
 
 -- Names a townsfolk node, what it offers and where, in a tooltip.
 local function OnTownsfolkEnter(button, node)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   if node.name == "" then
     GameTooltip:SetText(L["Mailbox"])
   else
@@ -391,7 +391,7 @@ end
 -- Names a dungeon entrance, its levels and size, in a tooltip (an instance's first door standing
 -- for them all: the instance and the levels of all its doors).
 local function OnDungeonEnter(button, node)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   local isForAll = node.isForAll and node ~= focusNode
   GameTooltip:SetText(GetDungeonName(node, isForAll))
   if node.minLevel > 0 then
@@ -483,8 +483,12 @@ function Places:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   townsfolkLayer:Draw(camX, camY, yardsPerPixel, width, height, deadline)
 end
 
--- Shows each kind as the legend says, from the next Draw.
+-- Shows each kind as the legend says, from the next Draw. Each townsfolk kind notes its group's
+-- zoom limit, as the townsfolk are checked against it for every node on every zoom.
 function Places:ApplySettings()
+  for _, kind in ipairs(kindOrder) do
+    kind.zoomLimit = Module:GetZoomLimit(kind.group)
+  end
   townsfolkLayer:SetMaxYardsPerPixel(math.max(Module:GetZoomLimit("townsfolk"),
     Module:GetZoomLimit("trainers"), Module:GetZoomLimit("vendors")))
   dungeonLayer:SetMaxYardsPerPixel(Module:GetZoomLimit("dungeons"))

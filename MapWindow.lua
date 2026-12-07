@@ -15,15 +15,11 @@ local GetPlayerFacing = GetPlayerFacing
 local GetTime = GetTime
 local abs, max, min, atan2, sqrt = math.abs, math.max, math.min, math.atan2, math.sqrt
 
--- Each wheel notch zooms by this factor, and the zoom glides there at this rate (per second, in
--- the log of the zoom) until within ZOOM_SNAP of it.
-local ZOOM_STEP = 1.25
-local ZOOM_SPEED = 12
+-- Each wheel notch zooms by a factor, and the zoom glides there at a rate (per second, in the log
+-- of the zoom), both settings (ns.GetZoomStep, ns.GetZoomSpeed), until within ZOOM_SNAP of it.
 local ZOOM_SNAP = 0.001
 -- The instance view (MapInstance.lua) zooms the same way.
-ns.ZOOM_STEP, ns.ZOOM_SPEED, ns.ZOOM_SNAP = ZOOM_STEP, ZOOM_SPEED, ZOOM_SNAP
--- The map opens on the player at this level's resolution: level 1 is the minimap's.
-local OPEN_LEVEL = 1
+ns.ZOOM_SNAP = ZOOM_SNAP
 -- Yards of sea the view may show past the world's edges.
 local PAN_MARGIN = 2000
 -- A place found by search fills this share of the map's width or height.
@@ -32,7 +28,7 @@ local PLACE_FILL = 0.8
 local TRACK_INTERVAL = 1 / 30
 -- The map's on/off settings, as round buttons below "Center on me"; icon is a Style.Atlases key.
 local TOGGLES = {
-  { key = "underground", label = L["Caves and mines"], icon = "CAVES_ICON" },
+  { key = "underground", label = L["Underground view"], icon = "CAVES_ICON" },
 }
 
 local window, mapFrame, renderer, arrow, arrowRing, seaTexture
@@ -77,6 +73,8 @@ local closedAt
 -- per second, and stops once within FOLLOW_SNAP_PIXELS of them.
 local FOLLOW_SPEED = 8
 local FOLLOW_SNAP_PIXELS = 0.1
+-- The instance view follows the player the same way.
+ns.FOLLOW_SPEED, ns.FOLLOW_SNAP_PIXELS = FOLLOW_SPEED, FOLLOW_SNAP_PIXELS
 local isFollowing = false
 -- True while /juka debug-map has the debug panel on (this session only).
 local isDebugOn = false
@@ -87,9 +85,18 @@ local isOpening = false
 local FinishOpening
 -- A spot another module asked the map to show (ShowAtlasPosition), until the camera goes there.
 local focusX, focusY, focusYardsPerPixel
+-- A flight the camera is on (FlyTo): where it started and ends (atlas yards, yards per pixel), its
+-- smooth zooming path (its start r0, nil for a zoom on the spot, and length, the distance and the
+-- map's shorter side in pixels; or a slide, panning at one zoom), how long it lasts and has
+-- lasted, and what to call on arrival.
+local isFlying = false
+local flyFromX, flyFromY, flyFromZoom, flyToX, flyToY, flyToZoom
+local flyR0, flyLength, flyDistance, flySide, isSliding
+local flySeconds, flyElapsed = 0, 0
+local flyOnArrive
 local ApplyFocus
--- True while the player is in a cave and the map shows caves for it (autoUnderground); checked
--- every CAVE_CHECK_INTERVAL seconds while the map is open.
+-- Whether the player was in a cave at the last check (autoUnderground); checked every
+-- CAVE_CHECK_INTERVAL seconds while the map is open.
 local isInCave = false
 -- The cave check's last two answers (the game's indoors flag, MapGen's caves at the player),
 -- reported in debug as either changes.
@@ -102,15 +109,13 @@ local UNDERGROUND_CITY_MAPS = {
   [1458] = true,
 }
 local caveElapsed = 0
--- True while the map shows the instance view (MapInstance.lua) instead of the world map, and the
--- world map's own controls (search, round buttons, coordinates), hidden meanwhile.
+-- True while the map shows the instance view (MapInstance.lua) instead of the world map; the
+-- map's own controls (search, round buttons) stay over both.
 local isInstanceMode = false
-local worldControls = {}
--- The panel another module docks beside the map (the Warband Journal's boss loot, the quest
--- log): one at a time.
-local dockedPanel
 -- The module whose quest log the map's quest button opens beside it (a soft link).
 local QUEST_LOG_MODULE = "QuestLog"
+-- The module whose dungeons and raids the map's dungeons button opens beside it (a soft link).
+local JOURNAL_MODULE = "WarbandJournal"
 -- True when the player went out to the world map from their instance's view (a right-click):
 -- the map stays on the world until it opens again or the player enters another instance. And
 -- whether the player was in an instance at the last check.
@@ -121,15 +126,16 @@ local browsedEntrance
 local LeaveInstanceView
 local resortElapsed = 0
 local UpdateCaveView
+local ShowToggleState
 -- Seconds the map takes to fade while the player moves (fadeWhileMoving), and the check Blizzard's
 -- fader asks before fading: not while the cursor is over the map.
 local FADE_SECONDS = 0.5
 local fadePredicate
 
--- Returns the view to draw: caves and mines when switched on, or while the player is in a cave
--- and the map switches by itself; else the surface.
+-- Returns the view to draw: caves and mines when switched on (by the underground button, or by
+-- itself in a cave); else the surface.
 local function GetView()
-  return (Module.db.underground or isInCave) and "subterranean" or "surface"
+  return Module.db.underground and "subterranean" or "surface"
 end
 
 -- Keeps value within [low, high].
@@ -389,13 +395,20 @@ end
 
 -- Redraws the tiles, gathering nodes, HandyNotes' and RareScanner's icons, the townsfolk and
 -- dungeons, the game's places, other addons' icons, the arrow and the group for the current
--- camera. The layers share one frame budget, tiles first; what does not fit carries on next
--- frame.
-local function Redraw()
+-- camera. The layers share one frame budget, tiles first, the icons with a share of their own
+-- after them; what does not fit carries on next frame. isOpening keeps to the opening's smaller
+-- budget (Style.Map.OPENING_BUDGET_MS), as the first update must stay quick.
+local function Redraw(isOpening)
   ClampCamera()
+  local metrics = Jukahama.Style.Map
   local width, height = mapFrame:GetSize()
-  local deadline = debugprofilestop() + Jukahama.Style.Map.FRAME_BUDGET_MS
+  local deadline = debugprofilestop()
+    + (isOpening and metrics.OPENING_BUDGET_MS or metrics.FRAME_BUDGET_MS)
   Tiles:Draw(renderer, camX, camY, yardsPerPixel, GetView(), width, height, deadline)
+  if not isOpening then
+    -- The icons' own share, however long the tiles took (Style.Map.POINT_BUDGET_MS).
+    deadline = max(deadline, debugprofilestop() + metrics.POINT_BUDGET_MS)
+  end
   Gather:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   HandyNotes:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   RareScanner:Draw(camX, camY, yardsPerPixel, width, height, deadline)
@@ -424,6 +437,12 @@ local function UpdateSeaDim()
   seaTexture:SetVertexColor(dim, dim, dim)
 end
 
+-- Shows caves out to the zoom the cave distance setting allows (caveZoomPercent).
+local function ApplyCaveZoom()
+  Tiles:SetCaveLimit(renderer, Jukahama.Style.Map.CAVE_MAX_YARDS_PER_PIXEL
+    * Module.db.caveZoomPercent / 100)
+end
+
 -- Draws the map's art (tiles, sea, dungeon floor maps) at the brightness setting.
 local function ApplyBrightness()
   local brightness = Module.db.brightness / 100
@@ -441,10 +460,12 @@ local function ShowView()
   Redraw()
 end
 
--- Switches to the cave view while the player is in a cave, and back as they leave
--- (autoUnderground): indoors (or in a city under the ground), where MapGen's cave layer has
--- caves. The manual setting stays.
-function UpdateCaveView()
+-- Switches to the cave view as the map opens with the player in a cave, or as they go into one,
+-- and to the surface as it opens with them outside, or as they leave (autoUnderground): in a cave
+-- is indoors (or in a city under the ground), where MapGen's cave layer has caves. In between,
+-- the underground button switches the view at will. force: decide now, as if it just changed;
+-- isFinishing: the opening redraws everything next, so only the view's tiles change here.
+function UpdateCaveView(force, isFinishing)
   local inCave = false
   if Module.db.autoUnderground then
     local uiMapID = C_Map.GetBestMapForUnit("player")
@@ -459,11 +480,19 @@ function UpdateCaveView()
         tostring(isIndoors), tostring(isCaveHere), tostring(uiMapID)))
     end
   end
-  if inCave == isInCave then
+  if not Module.db.autoUnderground or inCave == isInCave and not force then
     return
   end
   isInCave = inCave
-  if not Module.db.underground then
+  if Module.db.underground == inCave then
+    return
+  end
+  Module.db.underground = inCave
+  ShowToggleState(window.toggles.underground, inCave)
+  if isFinishing then
+    UpdateSeaDim()
+    Tiles:SetView(renderer, GetView())
+  else
     ShowView()
   end
 end
@@ -488,21 +517,43 @@ local function UpdateHoverInfo()
   -- Only a new zone builds a new name.
   if areaID ~= shownAreaID then
     shownAreaID = areaID
-    shownAreaName = areaID and Data:GetAreaName(map, areaID, L["%s, %s"]) or nil
+    shownAreaName = areaID and Data:GetAreaName(map, areaID, L["%s, %s"], true) or nil
   end
   Coordinates:Update(cursorX, cursorY, shownAreaName)
 end
 
+-- Names a round button in a tooltip on its left, with a toggle's state ("Center on me: On");
+-- the icons carry no text.
+local function ShowRoundButtonTooltip(button)
+  ns.SetTooltipOwner(button)
+  if button.isOn == nil then
+    GameTooltip:SetText(button.label)
+  else
+    GameTooltip:SetText(L["%s: %s"]:format(button.label, button.isOn and L["On"] or L["Off"]))
+  end
+  GameTooltip:Show()
+end
+
 -- Shows a toggle button's state: its icon in full colour when on, greyed and dimmed when off.
-local function ShowToggleState(button, isOn)
+function ShowToggleState(button, isOn)
   local brightness = isOn and 1 or Jukahama.Style.Map.OFF_ICON_BRIGHTNESS
   button.icon:SetDesaturated(not isOn)
   button.icon:SetVertexColor(brightness, brightness, brightness)
+  button.isOn = isOn
+  if GameTooltip:IsOwned(button) then
+    ShowRoundButtonTooltip(button)
+  end
 end
 
 -- Starts or stops keeping the player in the middle of the map; "Center on me" shows which.
 local function SetFollowing(isOn)
   isFollowing = isOn
+  -- Following takes the camera: any flight ends where it is.
+  if isOn then
+    isFlying = false
+  end
+  -- The instance view keeps its own player in the middle the same way.
+  Instance:SetFollowing(isOn)
   if centerButton then
     ShowToggleState(centerButton, isOn)
   end
@@ -525,17 +576,114 @@ local function FollowPlayer(elapsed)
   return true
 end
 
+-- Returns smoothstep of value's share of the way from from to from + length (0 before, 1 after).
+local function Ease(value, from, length)
+  local t = min(1, max(0, (value - from) / length))
+  return t * t * (3 - 2 * t)
+end
+
+-- Returns the inverse hyperbolic sine of value, without losing precision far from 0.
+local function Asinh(value)
+  local size = math.log(abs(value) + sqrt(value * value + 1))
+  return value < 0 and -size or size
+end
+
+-- Takes the camera to x, y (atlas yards) at zoom (yards per pixel) as the travelStyle setting
+-- asks: a snap there; a slide, panning at the zoom it is at (zoom left out); or a flight along van
+-- Wijk and Nuij's smooth zooming path, one sweep out, across and in, as far out as the distance
+-- asks, its speed even to the eye. onArrive (optional) is called once there. A drag, the wheel or
+-- following the player ends it where it is.
+local function FlyTo(x, y, zoom, onArrive)
+  local metrics = Jukahama.Style.Map
+  local travelStyle = Module.db.travelStyle
+  SetFollowing(false)
+  isSliding = travelStyle == "slide"
+  if isSliding then
+    zoom = yardsPerPixel
+  end
+  zoom = Clamp(zoom, minYardsPerPixel, maxYardsPerPixel)
+  local width, height = mapFrame:GetSize()
+  flySide = min(width, height)
+  local rho = metrics.FLY_CURVATURE
+  local rho2 = rho * rho
+  -- The view's size in yards at each end.
+  local w0, w1 = yardsPerPixel * flySide, zoom * flySide
+  flyDistance = sqrt((x - camX) ^ 2 + (y - camY) ^ 2)
+  if isSliding then
+    -- Panning alone, its length is the distance in views.
+    flyLength = flyDistance / w0
+  elseif travelStyle == "snap" or flyDistance < yardsPerPixel then
+    -- Less than a pixel away (or a snap): a zoom on the spot.
+    -- Less than a pixel away: a zoom on the spot.
+    flyR0 = nil
+    flyLength = math.log(w1 / w0) / rho
+  else
+    local spread = w1 * w1 - w0 * w0
+    local reach = rho2 * rho2 * flyDistance * flyDistance
+    flyR0 = -Asinh((spread + reach) / (2 * w0 * rho2 * flyDistance))
+    flyLength = (-Asinh((spread - reach) / (2 * w1 * rho2 * flyDistance)) - flyR0) / rho
+  end
+  flySeconds = Clamp(abs(flyLength) * metrics.FLY_SECONDS_PER_LENGTH, metrics.FLY_MIN_SECONDS,
+    metrics.FLY_MAX_SECONDS) * 100 / Module.db.travelSpeed
+  if travelStyle == "snap" then
+    -- Arrives on the next frame.
+    flySeconds = 0
+  end
+  flyFromX, flyFromY, flyFromZoom = camX, camY, yardsPerPixel
+  flyToX, flyToY, flyToZoom = x, y, zoom
+  flyElapsed, flyOnArrive, isFlying = 0, onArrive, true
+  targetYardsPerPixel = yardsPerPixel
+end
+
+-- Moves the camera a frame further along its flight; true when it moved.
+local function StepFlight(elapsed)
+  local metrics = Jukahama.Style.Map
+  flyElapsed = flyElapsed + elapsed
+  local t = flySeconds > 0 and min(1, flyElapsed / flySeconds) or 1
+  local rho = metrics.FLY_CURVATURE
+  local s = Ease(t, 0, 1) * flyLength
+  local across
+  if isSliding then
+    across = Ease(t, 0, 1)
+  elseif flyR0 then
+    local r0 = math.exp(flyR0)
+    local coshR0, sinhR0 = (r0 + 1 / r0) / 2, (r0 - 1 / r0) / 2
+    local r = math.exp(rho * s + flyR0)
+    local coshR = (r + 1 / r) / 2
+    across = flyFromZoom * flySide / (rho * rho * flyDistance)
+      * (coshR0 * (r - 1 / r) / (r + 1 / r) - sinhR0)
+    yardsPerPixel = flyFromZoom * coshR0 / coshR
+  else
+    across = 1
+    yardsPerPixel = flyFromZoom * math.exp(rho * s)
+  end
+  yardsPerPixel = Clamp(yardsPerPixel, minYardsPerPixel, maxYardsPerPixel)
+  camX = flyFromX + (flyToX - flyFromX) * across
+  camY = flyFromY + (flyToY - flyFromY) * across
+  targetYardsPerPixel = yardsPerPixel
+  if t >= 1 then
+    isFlying = false
+    camX, camY = flyToX, flyToY
+    yardsPerPixel, targetYardsPerPixel = flyToZoom, flyToZoom
+    zoomX, zoomY, zoomOffsetX, zoomOffsetY = camX, camY, 0, 0
+    local onArrive = flyOnArrive
+    flyOnArrive = nil
+    if onArrive then
+      onArrive()
+    end
+  end
+  return true
+end
+
 -- Switches between the world map and the instance view (in a dungeon or raid with a floor map):
--- shows one and hides the other, with the world map's controls and anything left open over them.
+-- shows one and hides the other, closing anything left open over them. The map's controls stay,
+-- so the view changes and nothing else does.
 local function SetInstanceMode(isOn)
   if isOn == isInstanceMode then
     return
   end
   isInstanceMode = isOn
   Jukahama.Style:ClosePopupsIn(mapFrame)
-  for _, control in ipairs(worldControls) do
-    control:SetShown(not isOn)
-  end
   if isOn then
     Instance:Show()
   else
@@ -569,7 +717,9 @@ local function OnMapUpdate(_, elapsed)
     return
   end
   local isMoved = false
-  if isDragging then
+  if isFlying then
+    isMoved = StepFlight(elapsed)
+  elseif isDragging then
     local x, y = GetCursorPosition()
     if x ~= dragX or y ~= dragY then
       local scale = mapFrame:GetEffectiveScale()
@@ -580,7 +730,7 @@ local function OnMapUpdate(_, elapsed)
       isMoved = true
     end
   elseif yardsPerPixel ~= targetYardsPerPixel then
-    local step = min(1, elapsed * ZOOM_SPEED)
+    local step = min(1, elapsed * ns.GetZoomSpeed())
     yardsPerPixel = yardsPerPixel * (targetYardsPerPixel / yardsPerPixel) ^ step
     if abs(yardsPerPixel / targetYardsPerPixel - 1) < ZOOM_SNAP then
       yardsPerPixel = targetYardsPerPixel
@@ -635,7 +785,9 @@ end
 
 -- Starts a zoom step towards or away from the point under the cursor.
 local function OnMapWheel(_, delta)
-  local factor = delta > 0 and 1 / ZOOM_STEP or ZOOM_STEP
+  isFlying = false
+  local zoomStep = ns.GetZoomStep()
+  local factor = delta > 0 and 1 / zoomStep or zoomStep
   targetYardsPerPixel = Clamp(targetYardsPerPixel * factor, minYardsPerPixel, maxYardsPerPixel)
   zoomOffsetX, zoomOffsetY = GetCursorOffset()
   zoomX = camX + zoomOffsetX * yardsPerPixel
@@ -643,14 +795,21 @@ local function OnMapWheel(_, delta)
 end
 
 -- Starts a pan; a drag ends any zoom glide where it is, and stops following the player. A
--- Shift-click drops a pin instead.
+-- Shift-click drops a pin instead, and a Ctrl-click sets the game's waypoint there (as on
+-- Blizzard's map).
 local function OnMapMouseDown(_, button)
   pressX, pressY = GetCursorPosition()
-  if button == "LeftButton" and IsShiftKeyDown() then
+  if button == "LeftButton" and (IsShiftKeyDown() or IsControlKeyDown()) then
     local offsetX, offsetY = GetCursorOffset()
-    Markers:AddPinAt(camX + offsetX * yardsPerPixel, camY + offsetY * yardsPerPixel)
+    local x, y = camX + offsetX * yardsPerPixel, camY + offsetY * yardsPerPixel
+    if IsShiftKeyDown() then
+      Markers:AddPinAt(x, y)
+    else
+      Markers:SetWaypointAt(x, y)
+    end
   elseif button == "LeftButton" then
     SetFollowing(false)
+    isFlying = false
     isDragging = true
     dragX, dragY = GetCursorPosition()
     targetYardsPerPixel = yardsPerPixel
@@ -683,7 +842,8 @@ local function OnMapMouseUp(_, button)
   isDragging = false
   local x, y = GetCursorPosition()
   local slop = CLICK_SLOP_PIXELS * mapFrame:GetEffectiveScale()
-  if not IsShiftKeyDown() and abs(x - pressX) <= slop and abs(y - pressY) <= slop
+  if not IsShiftKeyDown() and not IsControlKeyDown()
+      and abs(x - pressX) <= slop and abs(y - pressY) <= slop
       and IsCursorOnPlayer() then
     C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
     SetFollowing(true)
@@ -717,29 +877,36 @@ local function MoveToPlayer()
   return true
 end
 
--- Centres the view on a place found by search (or a port's destination) and glides the zoom
--- until the place fits; a townsfolk or dungeon found shows whatever the legend says.
-local function ShowPlace(place)
+-- Flies the view to a place found by search (or a port's destination), zoomed until the place
+-- fits; a townsfolk or dungeon found shows whatever the legend says. onArrive (optional) is
+-- called once there.
+local function ShowPlace(place, onArrive)
   if place.node then
     Places:Focus(place.node)
   end
-  SetFollowing(false)
   local width, height = mapFrame:GetSize()
-  camX, camY = place.x, place.y
-  zoomX, zoomY, zoomOffsetX, zoomOffsetY = camX, camY, 0, 0
-  targetYardsPerPixel = Clamp(max(place.width / width, place.height / height) / PLACE_FILL,
-    minYardsPerPixel, maxYardsPerPixel)
-  Redraw()
+  FlyTo(place.x, place.y, max(place.width / width, place.height / height) / PLACE_FILL,
+    onArrive)
 end
 
--- A place picked in the search (Enter or a click): shows it, and lands PLACE_PULSE_COUNT pulses
--- on it so the eye finds it.
+-- A place picked in the search (Enter or a click): shows it, and lands placePulseCount pulses on
+-- it so the eye finds it.
 local function ShowSearchedPlace(place)
+  -- Found from the instance view: out to the world map, which stays while in the instance.
+  if isInstanceMode then
+    isWorldChosen = Instance:IsAvailable()
+    browsedEntrance = nil
+    SetInstanceMode(false)
+  end
   StopPlacePulses()
   placePulseX, placePulseY = place.x, place.y
-  placePulsesLeft = Jukahama.Style.Map.PLACE_PULSE_COUNT
-  ShowPlace(place)
-  placePulseAnimation:Play()
+  placePulsesLeft = Module.db.placePulseCount
+  -- The pulses land once the map is there.
+  ShowPlace(place, function()
+    if placePulsesLeft > 0 then
+      placePulseAnimation:Play()
+    end
+  end)
 end
 
 -- "Center on me": starts following the player (the camera glides there and keeps them in the
@@ -767,16 +934,23 @@ local function ApplyFade()
   end
 end
 
--- Moves the camera onto the spot ShowAtlasPosition asked for, at its zoom. The caller redraws.
+-- Flies the camera to the spot ShowAtlasPosition asked for, at its zoom.
 function ApplyFocus()
   if not focusX then
     return
   end
-  SetFollowing(false)
-  camX, camY = focusX, focusY
-  yardsPerPixel = Clamp(focusYardsPerPixel, minYardsPerPixel, maxYardsPerPixel)
-  targetYardsPerPixel = yardsPerPixel
+  FlyTo(focusX, focusY, focusYardsPerPixel)
   focusX = nil
+end
+
+-- Returns the zoom (yards per pixel) the map takes on its first opening, from openZoom.
+local function GetOpenZoom()
+  for _, zoom in ipairs(Jukahama.Style.Map.OPEN_ZOOMS) do
+    if zoom.key == Module.db.openZoom then
+      return zoom.yardsPerPixel or Data.maps[1].levels[zoom.level].ypp
+    end
+  end
+  return Data.maps[1].levels[1].ypp
 end
 
 -- Finishes opening the map on its first update. The first opening shows the player close up,
@@ -790,7 +964,7 @@ function FinishOpening()
     OnMapSizeChanged()
     local bounds = Data.bounds
     camX, camY = (bounds[1] + bounds[3]) / 2, (bounds[2] + bounds[4]) / 2
-    yardsPerPixel = Data.maps[1].levels[OPEN_LEVEL].ypp
+    yardsPerPixel = GetOpenZoom()
     targetYardsPerPixel = yardsPerPixel
     if not MoveToPlayer() then
       yardsPerPixel, targetYardsPerPixel = maxYardsPerPixel, maxYardsPerPixel
@@ -811,7 +985,8 @@ function FinishOpening()
   Markers:SetActive(true)
   Quests:SetActive(true)
   ApplyFade()
-  if Module.db.followOnOpen and MoveToPlayer() then
+  -- In an instance there is no world spot to move to: its view follows the player found there.
+  if Module.db.followOnOpen and (MoveToPlayer() or Instance:IsAvailable()) then
     SetFollowing(true)
   end
   -- A spot another module asked for (ShowAtlasPosition) wins over all of these.
@@ -820,18 +995,38 @@ function FinishOpening()
   -- player leaves it.
   local isInInstance = Instance:IsAvailable()
   isWorldChosen, wasInInstance = false, isInInstance
-  SetInstanceMode(isInInstance)
   if isInInstance then
-    Instance:Show()
+    -- Switching to the instance view shows it; already on it, it shows again for this instance.
+    if isInstanceMode then
+      Instance:Show()
+    else
+      SetInstanceMode(true)
+    end
   else
-    -- After the camera exists: a switch of view redraws.
-    UpdateCaveView()
-    Redraw()
+    SetInstanceMode(false)
+    -- After the camera exists: the view is the one where the player is now.
+    UpdateCaveView(true, true)
+    -- Within the opening's budget; the rest fills in over the next frames (IsPending).
+    Redraw(true)
   end
   -- Other addons' icons appear now, not in the opening: see Pins:SetShown.
   Pins:SetShown(true)
   Jukahama:Debug(("Map: finished opening on its first update in %.1f ms"):format(
     debugprofilestop() - start))
+end
+
+-- The group changed: its members are read again once, on the next frame, however many roster
+-- events a group forming or a raid joining sends at once.
+local isRosterQueued = false
+local function UpdateRosterNow()
+  isRosterQueued = false
+  Group.UpdateRoster()
+end
+local function QueueRosterUpdate()
+  if not isRosterQueued then
+    isRosterQueued = true
+    C_Timer.After(0, UpdateRosterNow)
+  end
 end
 
 -- Opening does next to nothing, so the map opens within 0.1 ms: the tiles kept from the last
@@ -842,7 +1037,7 @@ local function OnWindowShow()
     releaseTimer:Cancel()
     releaseTimer = nil
   end
-  Module:RegisterEvent("GROUP_ROSTER_UPDATE", Group.UpdateRoster)
+  Module:RegisterEvent("GROUP_ROSTER_UPDATE", QueueRosterUpdate)
   isOpening = true
   -- A quest log window open as the map opens moves beside the map (its panel), and closes.
   local questLog = Jukahama:GetModule(QUEST_LOG_MODULE)
@@ -880,14 +1075,9 @@ local function OnWindowHide()
 end
 
 
--- Names a round button, and a toggle's state, in a tooltip; the icons carry no text.
+-- Shows a round button's tooltip.
 local function OnRoundButtonEnter(button)
-  GameTooltip:SetOwner(button, "ANCHOR_LEFT")
-  GameTooltip:SetText(button.label)
-  if button.key then
-    GameTooltip:AddLine(Module.db[button.key] and L["On"] or L["Off"], 1, 1, 1)
-  end
-  GameTooltip:Show()
+  ShowRoundButtonTooltip(button)
 end
 
 -- Hides a round button's tooltip.
@@ -897,10 +1087,9 @@ local function OnRoundButtonLeave(button)
   end
 end
 
--- Flips a toggle button's setting.
+-- Flips a toggle button's setting (its tooltip follows, ShowToggleState).
 local function OnToggleClick(button)
   Module:SetMapSetting(button.key, not Module.db[button.key])
-  OnRoundButtonEnter(button)
 end
 
 -- Returns the offset (map pixels) of a round button's top that puts the middle of its ring on
@@ -909,9 +1098,8 @@ local function GetTopButtonOffset()
   local Style = Jukahama.Style
   local searchMiddle = Style.Map.EDGE_OFFSET + Style.Map.SEARCH_PADDING
     + Style.Toolbar.SEARCH_HEIGHT / 2
-  local metrics = Style.Minimap
-  local ringMiddle = metrics.RING_CENTER_Y * metrics.BORDER_SIZE / metrics.RING_TEXELS
-  return searchMiddle - ringMiddle * Style.Map.BUTTON_SCALE
+  -- The ring centres on its button.
+  return searchMiddle - Style.RingButton.SIZE / 2 * Style.Map.BUTTON_SCALE
 end
 
 -- Creates one round button below previous (or in the map's top-right corner, level with the
@@ -930,8 +1118,9 @@ local function CreateRoundButton(icon, label, previous)
   -- Above the tile canvases and the player overlay.
   button:SetFrameLevel(mapFrame:GetFrameLevel() + Style.Map.FRAME_LEVELS.CONTROLS)
   button.label = label
-  button:SetScript("OnEnter", OnRoundButtonEnter)
-  button:SetScript("OnLeave", OnRoundButtonLeave)
+  -- Hooked, as the button's own scripts show its glow.
+  button:HookScript("OnEnter", OnRoundButtonEnter)
+  button:HookScript("OnLeave", OnRoundButtonLeave)
   return button
 end
 
@@ -947,12 +1136,12 @@ local function GetShownZoneMap()
 end
 
 -- Creates the round buttons down the map's top-right corner (centre on the player, a toggle per
--- map setting, the quest log), and the filter's (the legend) at the foot of the same column,
--- clear of the window's resize grip, with the drawer of other addons' map buttons above it.
+-- map setting, the quest log, the dungeons and raids), and the filter's (the legend) at the foot
+-- of the same column, clear of the window's resize grip, with the drawer of other addons' map
+-- buttons above it.
 local function CreateMapButtons()
   local atlases = Jukahama.Style.Atlases
   local previous = CreateRoundButton(atlases.CENTER_ICON, L["Center on me"])
-  worldControls[#worldControls + 1] = previous
   previous:SetScript("OnClick", OnCenterClick)
   centerButton = previous
   ShowToggleState(centerButton, isFollowing)
@@ -962,7 +1151,6 @@ local function CreateMapButtons()
     button.key = toggle.key
     button:SetScript("OnClick", OnToggleClick)
     window.toggles[toggle.key] = button
-    worldControls[#worldControls + 1] = button
     previous = button
   end
   -- The quest log beside the map, while the Quest Log module runs.
@@ -973,7 +1161,17 @@ local function CreateMapButtons()
       local sounds = Jukahama.Style.ClickSounds
       C_Sound.PlaySound(questLog:ToggleMapPanel(Module) and sounds.ON or sounds.OFF)
     end)
-    worldControls[#worldControls + 1] = questButton
+    previous = questButton
+  end
+  -- The dungeons and raids beside the map, while the Warband Journal module runs.
+  local journal = Jukahama:GetModule(JOURNAL_MODULE)
+  if journal and journal.isEnabled and journal.ToggleMapPanel then
+    local dungeonsButton = CreateRoundButton(atlases.DUNGEONS_ICON, L["Dungeons and Raids"],
+      previous)
+    dungeonsButton:SetScript("OnClick", function()
+      local sounds = Jukahama.Style.ClickSounds
+      C_Sound.PlaySound(journal:ToggleMapPanel(Module) and sounds.ON or sounds.OFF)
+    end)
   end
   -- The filter (the legend) in the same column at the bottom, raised clear of the window's
   -- resize grip.
@@ -982,17 +1180,15 @@ local function CreateMapButtons()
   local legend = CreateRoundButton(atlases.LEGEND_ICON, L["Filter"])
   legend:ClearAllPoints()
   legend:SetPoint("BOTTOMRIGHT", -Style.Map.EDGE_OFFSET / scale,
-    -Style.Window.GRIP_CLEAR_OFFSET_X / scale)
+    Style.Map.LEGEND_RAISE / scale)
   legend:SetScript("OnClick", function()
     Legend:TogglePanel()
   end)
   Legend:Create(mapFrame, legend)
-  worldControls[#worldControls + 1] = legend
   -- The drawer of other addons' map buttons right above the filter; it opens upward from there.
   local drawerButton = AddonDrawer:Create(mapFrame, legend, CreateRoundButton, GetShownZoneMap)
   drawerButton:ClearAllPoints()
   drawerButton:SetPoint("BOTTOM", legend, "TOP", 0, Style.Layout.SPACING / scale)
-  worldControls[#worldControls + 1] = drawerButton
 end
 
 -- The debug panel forced a level (nil: the zoom picks it again): redraw with it.
@@ -1003,18 +1199,14 @@ local function OnDebugLevelChosen(level)
   end
 end
 
--- The player dragged the window: from now on it opens where it was left.
-local function OnTitleDragStop()
-  Module.db.layout.wasDragged = true
-end
-
--- Puts the window back in the middle of the screen unless the player dragged it somewhere.
-local function CentreUnlessDragged()
+-- Puts the window in the middle of the screen at its saved size: it opens there, wherever it was
+-- dragged (a drag lasts until it closes), unless rememberPosition keeps where it was dragged; the
+-- grip saves its size as a resize ends.
+local function CentreWindow()
   local layout = Module.db.layout
-  if layout.wasDragged then
-    return
+  if not Module.db.rememberPosition then
+    layout.point, layout.relativePoint, layout.x, layout.y = "CENTER", "CENTER", 0, 0
   end
-  layout.point, layout.relativePoint, layout.x, layout.y = "CENTER", "CENTER", 0, 0
   Jukahama.Movers:Apply(window)
 end
 
@@ -1038,6 +1230,7 @@ local function CreateMapWindow()
   seaTexture:SetColorTexture(unpack(Style.Map.SEA_COLOR))
   UpdateSeaDim()
   renderer = Tiles:Create(mapFrame, true)
+  ApplyCaveZoom()
   Gather:Create(mapFrame)
   HandyNotes:Create(mapFrame)
   RareScanner:Create(mapFrame)
@@ -1097,7 +1290,7 @@ local function CreateMapWindow()
   SizeArrow(Module.db.iconSizes.player)
   -- The search lists townsfolk nearest the player first; where the player has no spot on this
   -- map (an instance), nearest the map's middle.
-  worldControls[#worldControls + 1] = Search:Create(mapFrame, ShowSearchedPlace, function()
+  Search:Create(mapFrame, ShowSearchedPlace, function()
     local playerX, playerY = Data:GetUnitPosition("player")
     if playerX then
       return playerX, playerY, true
@@ -1119,6 +1312,10 @@ local function CreateMapWindow()
   Instance:Create(mapFrame)
   ApplyBrightness()
   Instance:SetOnExit(LeaveInstanceView)
+  -- A drag in the instance view stops following, as on the world map.
+  Instance:SetOnFollowStop(function()
+    SetFollowing(false)
+  end)
   Markers:Create(mapFrame)
   Quests:Create(mapFrame)
   Debug:Create(mapFrame, OnDebugLevelChosen)
@@ -1131,8 +1328,10 @@ local function CreateMapWindow()
 
   Jukahama.Movers:Register(window, Module.db.layout)
   Jukahama.Movers:AttachDragHandle(window, window.titleBar)
-  window.titleBar:HookScript("OnDragStop", OnTitleDragStop)
-  Jukahama.Movers:AttachResizeGrip(window, Style:CreateResizeGrip(window))
+  local grip = Style:CreateResizeGrip(window)
+  grip:ClearAllPoints()
+  grip:SetPoint("BOTTOMRIGHT", Style.Map.GRIP_OFFSET_X, Style.Map.GRIP_OFFSET_Y)
+  Jukahama.Movers:AttachResizeGrip(window, grip)
   window:HookScript("OnShow", OnWindowShow)
   window:HookScript("OnHide", OnWindowHide)
   -- Appending (not replacing) lets Escape close the window like Blizzard panels.
@@ -1149,7 +1348,7 @@ function Module:OpenWindow()
   for key, button in pairs(window.toggles) do
     ShowToggleState(button, self.db[key])
   end
-  CentreUnlessDragged()
+  CentreWindow()
   window:Show()
   -- The map must open within 0.1 to 0.3 ms (CLAUDE.md section 9); /juka debug shows what each
   -- opening took.
@@ -1165,7 +1364,6 @@ function Module:ShowAtlasPosition(atlasX, atlasY, level)
   focusYardsPerPixel = Data.maps[1].levels[level].ypp
   if window and window:IsShown() and not isOpening then
     ApplyFocus()
-    Redraw()
   else
     self:OpenWindow()
   end
@@ -1188,6 +1386,13 @@ function Module:SetMapSetting(key, value)
   end
   if key == "brightness" then
     ApplyBrightness()
+  elseif key == "caveZoomPercent" then
+    ApplyCaveZoom()
+  elseif key == "showCoordinates" or key == "coordinateDecimals" then
+    Coordinates:ApplySettings()
+  elseif key == "addonIconScale" then
+    -- Each HandyNotes note takes its size as it is listed.
+    HandyNotes:Refresh()
   end
   if key == "underground" and not window:IsShown() then
     -- Changed from the options page with the map closed: the next opening draws the new view.
@@ -1200,7 +1405,7 @@ function Module:SetMapSetting(key, value)
   if key == "fadeWhileMoving" or key == "fadeOpacity" then
     ApplyFade()
   elseif key == "autoUnderground" then
-    UpdateCaveView()
+    UpdateCaveView(true)
   elseif key == "underground" then
     -- Switching view redims the surface and the water behind it.
     ShowView()
@@ -1299,9 +1504,13 @@ function Module:ApplyProfileSettings()
   Legend:SetPlaceSize(db.iconSizes.places)
   Places:SetSize(db.iconSizes.places)
   Instance:SetMarkerSize(db.iconSizes.places)
+  Markers:SetSize(db.iconSizes.pins)
   ApplyPulseInterval()
   ApplyFade()
   ApplyBrightness()
+  ApplyCaveZoom()
+  Coordinates:ApplySettings()
+  HandyNotes:Refresh()
   ns.QueueSettingsRefresh()
 end
 
@@ -1315,6 +1524,8 @@ function Module:SetIconSize(key, size)
     SizeArrow(size)
   elseif key == "groupMembers" then
     Group:SetBlipSize(size)
+  elseif key == "pins" then
+    Markers:SetSize(size)
   else
     Legend:SetPlaceSize(size)
     Places:SetSize(size)
@@ -1325,7 +1536,7 @@ function Module:SetIconSize(key, size)
   end
 end
 
--- Puts the window back at its default size and place.
+-- Puts the window back at its default size and place (the middle of the screen).
 function Module:ResetLayout()
   if window then
     Jukahama.Movers:Reset(window, self.defaults.layout)
@@ -1354,22 +1565,4 @@ end
 -- True while the map's debug panel is switched on.
 function Module:IsDebugShown()
   return isDebugOn
-end
-
--- Docks a panel another module shows beside the map (the Warband Journal's boss loot, the quest
--- log) to the window's right edge, as tall as the window, and shows it; the one docked before
--- closes, so only one sits there at a time. It becomes a child of the window, closed with it.
-function Module:DockPanel(panel)
-  if dockedPanel and dockedPanel ~= panel then
-    dockedPanel:Hide()
-  end
-  dockedPanel = panel
-  if panel:GetParent() ~= window then
-    panel:SetParent(window)
-  end
-  panel:ClearAllPoints()
-  panel:SetPoint("TOPLEFT", window, "TOPRIGHT")
-  panel:SetPoint("BOTTOMLEFT", window, "BOTTOMRIGHT")
-  Jukahama.Style:RegisterPopup(panel)
-  panel:Show()
 end

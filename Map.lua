@@ -7,10 +7,43 @@ local Style = Jukahama.Style
 local Module = Jukahama:RegisterModule("Map", {
   defaults = {
     enabled = true,
-    -- Draws the cave view (dimmed surface with caves and mines) instead of the surface view.
+    -- Draws the cave view (dimmed surface with caves and mines) instead of the surface view. With
+    -- autoUnderground on, set again each opening by whether the player is in a cave.
     underground = false,
     -- Every opening centres the map on the player and follows them ("Center on me").
     followOnOpen = true,
+    -- How far in the map is zoomed on its first opening in a session (a key of
+    -- Style.Map.OPEN_ZOOMS).
+    openZoom = "close",
+    -- The window opens where it was last dragged, instead of in the middle of the screen.
+    rememberPosition = false,
+    -- A panel opening beside the map (the quest log, the dungeons) moves the window left by half
+    -- its width, to make room for it; back as it closes.
+    shiftForPanels = true,
+    -- How the map goes to a place it is taken to (a search, a location card): "snap" there,
+    -- "slide" there at the zoom it is at, or "fly" there (zooming out and back in), at
+    -- travelSpeed percent of the usual speed.
+    travelStyle = "fly",
+    travelSpeed = 100,
+    -- Each group member's marker pulses now and then.
+    groupPulse = true,
+    -- Each mouse wheel notch zooms by this many percent, gliding there at this speed.
+    zoomStepPercent = 25,
+    zoomSpeed = 12,
+    -- Caves show zoomed in to this share (percent) of Style.Map.CAVE_MAX_YARDS_PER_PIXEL: more
+    -- shows them further out.
+    caveZoomPercent = 100,
+    -- The side of a map icon its tooltip shows on: "left", "right", or "auto" (away from the
+    -- nearer side of the screen).
+    tooltipSide = "left",
+    -- The player's and cursor's coordinates under the zone name, to this many decimal places.
+    showCoordinates = true,
+    coordinateDecimals = 1,
+    -- Pulses landing on a place picked in the search.
+    placePulseCount = Style.Map.PLACE_PULSE_COUNT,
+    -- Other addons' icons drawn by the map (GatherMate2, HandyNotes, RareScanner), in percent of
+    -- their own size.
+    addonIconScale = 100,
     -- Switches to the cave view by itself while the player is in a cave.
     autoUnderground = true,
     -- Fades the map to fadeOpacity percent while the player moves.
@@ -72,17 +105,18 @@ local Module = Jukahama:RegisterModule("Map", {
     playerPointerSize = Style.Map.PLAYER_POINTER_SIZE,
     -- Seconds between the pulses that draw the eye to the player arrow on the edge.
     pulseInterval = Style.Map.PLAYER_PULSE_INTERVAL,
-    -- Icon sizes in pixels: the player arrow, group members' blips, and places (flight paths).
+    -- Icon sizes in pixels: the player arrow, group members' blips, places (flight paths), and
+    -- the player's markers (pins, the waypoint, the corpse).
     iconSizes = {
       player = Style.Map.ARROW_SIZE,
       groupMembers = Style.Map.GROUP_MEMBER_SIZE,
       places = Style.Map.POINT_SIZE,
+      pins = Style.Map.MARKER_SIZE,
     },
     layout = {
       isPlaced = true,
-      -- Until the player drags the window it opens in the middle of the screen (a resize keeps
-      -- the top-left corner, which would push it off centre).
-      wasDragged = false,
+      -- It always opens in the middle of the screen (a drag lasts until it closes), at the size
+      -- the player last left it.
       point = "CENTER",
       relativePoint = "CENTER",
       x = 0,
@@ -101,6 +135,35 @@ local Module = Jukahama:RegisterModule("Map", {
   },
 })
 ns.module = Module
+
+-- Takes GameTooltip for an icon on the map, placed beside it, centred on it: on the side the
+-- tooltipSide setting picks ("auto": away from the nearer side of the screen).
+function ns.SetTooltipOwner(owner)
+  local side = Module.db.tooltipSide
+  if side == "auto" then
+    local x = owner:GetCenter()
+    local isLeftHalf = x and x * owner:GetEffectiveScale()
+      < UIParent:GetWidth() * UIParent:GetEffectiveScale() / 2
+    side = isLeftHalf and "right" or "left"
+  end
+  local gap = Jukahama.Style.Layout.SPACING
+  GameTooltip:SetOwner(owner, "ANCHOR_NONE")
+  GameTooltip:ClearAllPoints()
+  if side == "right" then
+    GameTooltip:SetPoint("LEFT", owner, "RIGHT", gap, 0)
+  else
+    GameTooltip:SetPoint("RIGHT", owner, "LEFT", -gap, 0)
+  end
+end
+
+-- Returns the factor each mouse wheel notch zooms by, and the glide's speed (zoomStepPercent,
+-- zoomSpeed), for the world map and the instance view.
+function ns.GetZoomStep()
+  return 1 + Module.db.zoomStepPercent / 100
+end
+function ns.GetZoomSpeed()
+  return Module.db.zoomSpeed
+end
 
 -- Blizzard's world map lives in this addon; its ToggleWorldMap is what the map buttons call.
 local BLIZZARD_MAP_ADDON = "Blizzard_WorldMap"
@@ -163,10 +226,29 @@ local function OnBlizzardMapToggled()
   Module:ToggleWindow()
 end
 
--- Hooks Blizzard's world map toggle, and starts watching its other addons' icons if that did not
--- start at load.
+-- A map pin shared in chat was clicked: Blizzard has made it the waypoint and opened its map on
+-- it. Where the suite map shows that spot, close Blizzard's and open ours there instead.
+local function OnBlizzardMapOpenedToWaypoint()
+  local waypoint = C_Map.GetUserWaypoint()
+  if not waypoint then
+    return
+  end
+  local x, y = ns.Data:GetMapPositionAtlas(waypoint.uiMapID, waypoint.position)
+  if not x then
+    Jukahama:Debug("Map: a shared pin is off the suite map; Blizzard's map shows it")
+    return
+  end
+  if WorldMapFrame:IsShown() then
+    HideUIPanel(WorldMapFrame)
+  end
+  Module:ShowAtlasPosition(x, y, Style.Map.WAYPOINT_LEVEL)
+end
+
+-- Hooks Blizzard's world map toggle and its opening on a shared map pin, and starts watching its
+-- other addons' icons if that did not start at load.
 local function TakeOverWorldMap()
   hooksecurefunc("ToggleWorldMap", OnBlizzardMapToggled)
+  hooksecurefunc("OpenMapToUserWaypoint", OnBlizzardMapOpenedToWaypoint)
   ns.Pins:Watch()
   ns.RareScanner:Watch()
 end

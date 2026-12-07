@@ -200,9 +200,16 @@ function Drawer:Return()
   Layout()
 end
 
--- Opens or closes the drawer.
+-- Opens or closes the drawer, with the suite's on and off click sounds.
 local function OnLauncherClick()
-  panel:SetShown(not panel:IsShown())
+  local isShown = not panel:IsShown()
+  -- One menu open on the map at a time: opening this closes any other.
+  if isShown then
+    Jukahama.Style:ClosePopupsIn(panel:GetParent())
+  end
+  panel:SetShown(isShown)
+  local sounds = Jukahama.Style.ClickSounds
+  C_Sound.PlaySound(isShown and sounds.ON or sounds.OFF)
 end
 
 -- Creates the drawer, left of its launcher and growing upward from the launcher's foot (the

@@ -21,9 +21,14 @@ buildings and drifting clouds. No more switching between zone maps: scroll to zo
   show on their own, with a picker to switch between them or see the whole monastery.
 - **Quest log beside the map** (with Jukahama Suite - Quest Log): the map's quest button, or your
   quest log key while the map is open, opens your quest log on a page docked beside the map.
-- **Brightness:** dim the map's images to taste (options page).
-- **Cave view:** one button switches to the underground layer, showing caves and mines beneath the
-  surface.
+- **Dungeons and raids beside the map** (with Jukahama Suite - Warband Journal): the
+  map's dungeons button, under its quest button, opens every dungeon and raid with a
+  search on a page docked beside the map, and each one's loot.
+- **Your way:** brightness, wheel zoom step and speed, how far out caves show, the opening
+  zoom, a remembered window position, icon and pin sizes, tooltip side, coordinates and
+  their decimals (options page).
+- **Underground view:** one button switches to the underground layer, showing caves and mines
+  beneath the surface; they fade in as you zoom in close.
 - **Center on me:** one button centres the map on you and follows you as you move.
 - **Where you are:** the zone and sub-zone under the cursor, your coordinates and the cursor's.
 - **Townsfolk and places:** vendors (by what they sell), trainers, innkeepers, bankers,
@@ -69,8 +74,10 @@ data that uses them.
   townsfolk, vendors and their stock, mailboxes, dungeon entrances, and the boats and zeppelins
   with their routes.
 - **Data from [ForeverDB.net](https://foreverdb.net)** (GPL-3.0): the Warband Journal's dungeon
-  and raid bosses and what each drops, with drop chances from players' kills in WoW Forever
-  (Classic's from cMaNGOS classic-db where Forever has none).
+  and raid bosses and what each drops, and each instance's own trash drops, with drop chances
+  from players' kills in WoW Forever
+  (Classic's from cMaNGOS classic-db where Forever has none), and each instance's quests and
+  attunements.
 - **[cMaNGOS classic-db](https://github.com/cmangos/classic-db)** (GPL-3.0): what each NPC does,
   vendors' stock, dungeons' levels, where instance entrances lead and where bosses stand.
 - **WoW Forever and WoW Classic client tables** (from [wago.tools](https://wago.tools);

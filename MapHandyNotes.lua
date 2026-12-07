@@ -17,7 +17,8 @@ HandyNotesNotes.ADDON = "HandyNotes"
 local MAX_YARDS_PER_PIXEL = 6
 
 local layer
-local zonesToAsk, nextZone, newBuckets
+-- The listing under way (a task, ListAll) and the buckets it fills; isDirty until it starts.
+local listing, newBuckets
 local isDirty = true
 local isHooked = false
 local corner
@@ -71,7 +72,7 @@ end
 local function AskZone(handyNotes, uiMapID)
   local profile = handyNotes.db.profile
   local scale, alpha = profile.icon_scale or 1, profile.icon_alpha or 1
-  local size = Jukahama.Style.Map.HANDYNOTES_NODE_SIZE
+  local size = Jukahama.Style.Map.HANDYNOTES_NODE_SIZE * ns.module.db.addonIconScale / 100
   for pluginName, handler in pairs(handyNotes.plugins) do
     if profile.enabledPlugins[pluginName] and type(handler.GetNodes2) == "function" then
       for coord, nodeMapID, icon, nodeScale, nodeAlpha in handler:GetNodes2(uiMapID, false) do
@@ -84,6 +85,7 @@ local function AskZone(handyNotes, uiMapID)
             uiMapID = uiMapID, coord = coord, size = size * scale * (nodeScale or 1),
             alpha = math.min(math.max(alpha * (nodeAlpha or 1), 0), 1) }
           SetLook(node, icon)
+          ns.PointLayer:PauseTask()
           ns.PointLayer:AddNode(newBuckets, node)
         end
       end
@@ -91,21 +93,25 @@ local function AskZone(handyNotes, uiMapID)
   end
 end
 
--- Lists notes zone by zone until the deadline; the finished list replaces the shown one at once.
+-- Lists every zone's nodes as one task over frames (ns.PointLayer:ResumeTask), pausing within a
+-- zone too; the finished list replaces the shown one at once.
+local function ListAll(handyNotes)
+  newBuckets = ns.PointLayer:NewBuckets()
+  for _, uiMapID in ipairs(ns.Data:GetZoneMaps()) do
+    ns.PointLayer:PauseTask()
+    AskZone(handyNotes, uiMapID)
+  end
+  layer:SetBuckets(newBuckets)
+  newBuckets = nil
+end
+
+-- Lists nodes until the deadline, starting again when they changed.
 local function Collect(handyNotes, deadline)
   if isDirty then
     isDirty = false
-    zonesToAsk, nextZone, newBuckets = ns.Data:GetZoneMaps(), 1, ns.PointLayer:NewBuckets()
+    listing = coroutine.create(ListAll)
   end
-  while nextZone <= #zonesToAsk do
-    if debugprofilestop() > deadline then
-      return
-    end
-    AskZone(handyNotes, zonesToAsk[nextZone])
-    nextZone = nextZone + 1
-  end
-  layer:SetBuckets(newBuckets)
-  newBuckets, zonesToAsk = nil, nil
+  listing = ns.PointLayer:ResumeTask(listing, deadline, handyNotes)
 end
 
 -- Gives a button the fields HandyNotes' own pins carry, which some plugins read from self.
@@ -146,13 +152,13 @@ end
 
 -- True while notes are being listed or placed.
 function HandyNotesNotes:IsPending()
-  return GetHandyNotes() ~= nil and (isDirty or zonesToAsk ~= nil or layer:IsPending())
+  return GetHandyNotes() ~= nil and (isDirty or listing ~= nil or layer:IsPending())
 end
 
 -- Lists the notes, and shows those in view when zoomed in to zone level, until deadline.
 function HandyNotesNotes:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   local handyNotes = GetHandyNotes()
-  if handyNotes and (isDirty or zonesToAsk) then
+  if handyNotes and (isDirty or listing) then
     Collect(handyNotes, deadline)
   end
   if not handyNotes or ns.module.db.hiddenAddons[self.ADDON] then
@@ -163,7 +169,8 @@ function HandyNotesNotes:Draw(camX, camY, yardsPerPixel, width, height, deadline
   layer:Draw(camX, camY, yardsPerPixel, width, height, deadline)
 end
 
--- Lists the notes again as the map opens, as plugins change them while it is closed.
+-- Lists the notes again (as the map opens, as plugins change them while it is closed; and for a
+-- new icon size, which each note takes as it is listed).
 function HandyNotesNotes:Refresh()
   isDirty = true
 end

@@ -79,7 +79,7 @@ end
 
 -- Names an icon's rare, treasure or event in a tooltip.
 local function OnNodeEnter(button, node)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(node.name or RareScanner.ADDON)
   if node.count > 1 then
     GameTooltip:AddLine(Jukahama.L["And %d more here"]:format(node.count - 1), 1, 1, 1)
@@ -117,6 +117,10 @@ function RareScanner:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   end
   if isDirty then
     Rebuild()
+  end
+  local size = Jukahama.Style.Map.RARE_NODE_SIZE * ns.module.db.addonIconScale / 100
+  if size ~= layer.size then
+    layer:SetSize(size)
   end
   layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.module:GetZoomLimit("addons")))
   layer:Draw(camX, camY, yardsPerPixel, width, height, deadline)

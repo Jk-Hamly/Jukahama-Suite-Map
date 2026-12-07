@@ -301,14 +301,18 @@ function Data:GetPlaces(nameFormat)
   return self.places
 end
 
--- Returns an area's display name: "Subzone, Zone", or just the zone's name.
-function Data:GetAreaName(map, areaID, format)
+-- Returns an area's display name: "Subzone, Zone" ("Zone, Subzone" with isZoneFirst), or just
+-- the zone's name.
+function Data:GetAreaName(map, areaID, format, isZoneFirst)
   local area = map.areas[areaID]
   if not area then
     return nil
   end
   local zone = map.areas[area[3]]
   if zone and area[3] ~= areaID then
+    if isZoneFirst then
+      return format:format(zone[1], area[1])
+    end
     return format:format(area[1], zone[1])
   end
   return area[1]

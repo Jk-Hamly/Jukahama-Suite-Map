@@ -22,6 +22,10 @@ local layer
 local buttons = {}
 local drawnYardsPerPixel
 local isRefreshQueued = false
+-- Reused by every refresh, which runs on each quest log update while the map is open: the
+-- game's quest points per map, and the point being turned into atlas yards.
+local pointsByMap = {}
+local spot
 
 -- True when Questie is loaded, which marks quests on the map itself.
 function Quests:IsQuestieLoaded()
@@ -54,7 +58,7 @@ end
 -- Names a quest in the marker's tooltip, with its objectives, as Blizzard's quest pins do.
 local function OnMarkerEnter(button)
   local questID = button:GetQuestID()
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(C_QuestLog.GetTitleForQuestID(questID) or "")
   for _, objective in ipairs(C_QuestLog.GetQuestObjectives(questID) or {}) do
     if objective.text and objective.text ~= "" then
@@ -102,10 +106,12 @@ local function PlaceButton(button)
     -button.atlasY / drawnYardsPerPixel)
 end
 
--- Rebuilds the markers from the quest log.
+-- Rebuilds the markers from the quest log; a marker is restyled or moved only when its quest, look
+-- or spot changed.
 local function Refresh()
   isRefreshQueued = false
-  local pointsByMap = {}
+  wipe(pointsByMap)
+  spot = spot or CreateVector2D(0, 0)
   local count = 0
   local superTracked = C_SuperTrack.GetSuperTrackedQuestID()
   for index = 1, C_QuestLog.GetNumQuestLogEntries() do
@@ -115,18 +121,26 @@ local function Refresh()
       local uiMapID, x, y = GetQuestSpot(questID, pointsByMap)
       local atlasX, atlasY
       if uiMapID then
-        atlasX, atlasY = ns.Data:GetMapPositionAtlas(uiMapID, CreateVector2D(x, y))
+        spot:SetXY(x, y)
+        atlasX, atlasY = ns.Data:GetMapPositionAtlas(uiMapID, spot)
       end
       if atlasX then
         count = count + 1
         local button = GetButton(count)
-        button.atlasX, button.atlasY = atlasX, atlasY
-        button:SetQuestID(questID)
-        button:SetSelected(questID == superTracked)
-        button:SetStyle(POIButtonUtil.GetStyle(questID))
-        button:UpdateButtonStyle()
-        if drawnYardsPerPixel then
-          PlaceButton(button)
+        local style, isSelected = POIButtonUtil.GetStyle(questID), questID == superTracked
+        if button.questID ~= questID or button.style ~= style
+            or button.isSelected ~= isSelected then
+          button.questID, button.style, button.isSelected = questID, style, isSelected
+          button:SetQuestID(questID)
+          button:SetSelected(isSelected)
+          button:SetStyle(style)
+          button:UpdateButtonStyle()
+        end
+        if button.atlasX ~= atlasX or button.atlasY ~= atlasY or not button:IsShown() then
+          button.atlasX, button.atlasY = atlasX, atlasY
+          if drawnYardsPerPixel then
+            PlaceButton(button)
+          end
         end
         button:Show()
       end
@@ -134,6 +148,8 @@ local function Refresh()
   end
   for i = count + 1, #buttons do
     buttons[i]:Hide()
+    -- Restyled when shown again, whatever quest it then marks.
+    buttons[i].questID = nil
   end
 end
 
@@ -168,7 +184,7 @@ function Quests:Create(parent)
 end
 
 -- Starts or stops following the quest log as the map opens or closes; opening shows the markers
--- afresh.
+-- afresh on the next frame, out of the opening's time.
 function Quests:SetActive(isActive)
   if not layer then
     return
@@ -181,7 +197,7 @@ function Quests:SetActive(isActive)
     end
   end
   if isActive then
-    Refresh()
+    QueueRefresh()
   end
 end
 

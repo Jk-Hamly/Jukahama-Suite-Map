@@ -36,6 +36,28 @@ function PointLayer:AddNode(buckets, node)
   bucket[#bucket + 1] = node
 end
 
+-- The deadline (a debugprofilestop time) of the task ResumeTask runs.
+local taskDeadline = 0
+
+-- Carries on a task (a coroutine, as for listing other addons' nodes over frames) until deadline;
+-- returns it, or nil once it has finished. An error inside it is raised again here, not hidden.
+function PointLayer:ResumeTask(task, deadline, ...)
+  taskDeadline = deadline
+  local isOk, message = coroutine.resume(task, ...)
+  if not isOk then
+    error(message, 0)
+  end
+  return coroutine.status(task) ~= "dead" and task or nil
+end
+
+-- Inside a task: pauses it until the next ResumeTask once the deadline has passed, so one zone
+-- with thousands of nodes spreads over frames.
+function PointLayer:PauseTask()
+  if debugprofilestop() > taskDeadline then
+    coroutine.yield()
+  end
+end
+
 -- Returns an empty bucket table.
 function PointLayer:NewBuckets()
   return {}

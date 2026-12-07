@@ -7,7 +7,9 @@ local Module = ns.module
 local GameTooltip = GameTooltip
 
 -- The player's own markers: pins they drop (Shift-click the map), the game's waypoint (set from a
--- pin, or anywhere else, such as Blizzard's map) and their corpse while they are dead. Pins are
+-- pin, with Ctrl-click on the map as on Blizzard's, or anywhere else) and their corpse while they
+-- are dead. As on Blizzard's map, the waypoint is tracked or not with a click, shows which, and is
+-- shared in chat with a Shift-click (a pin's too, making it the waypoint). Pins are
 -- saved by world position (map table ID, yards north and west), so they survive map layout
 -- changes (MapGen guide, section 8).
 local Markers = {}
@@ -15,6 +17,7 @@ ns.Markers = Markers
 
 -- The events the markers follow while the map is open.
 local WAYPOINT_EVENT = "USER_WAYPOINT_UPDATED"
+local TRACKING_EVENT = "SUPER_TRACKING_CHANGED"
 local DEATH_EVENTS = { "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST" }
 
 local layer
@@ -37,7 +40,7 @@ end
 
 -- Shows a marker's tooltip: its name, then what clicking it does.
 local function OnMarkerEnter(button)
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(button.label)
   for _, line in ipairs(button.instructions) do
     GameTooltip:AddLine(line, 1, 1, 1)
@@ -54,7 +57,7 @@ end
 
 -- Creates a hidden marker button with a tooltip naming it and listing its clicks.
 local function CreateMarker(label, instructions, onClick)
-  local size = Jukahama.Style.Map.MARKER_SIZE
+  local size = Module.db.iconSizes.pins
   local button = CreateFrame("Button", nil, layer)
   button:SetSize(size, size)
   button.icon = button:CreateTexture(nil, "ARTWORK")
@@ -79,8 +82,20 @@ local function SetWaypoint(mapID, north, west)
   C_SuperTrack.SetSuperTrackedUserWaypoint(true)
 end
 
--- Shows the game's waypoint, wherever it was set.
+-- Puts the game's waypoint into the chat box being typed in (opening it), as Blizzard's map does.
+local function ShareWaypoint()
+  if not C_Map.HasUserWaypoint() then
+    return
+  end
+  ChatFrameUtil.InsertLink(C_Map.GetUserWaypointHyperlink())
+  C_Sound.PlaySound(Jukahama.Style.ClickSounds.SHARE)
+end
+
+-- Shows the game's waypoint, wherever it was set, tracked or not as the game's map shows it.
 local function RefreshWaypoint()
+  local atlases = Jukahama.Style.Atlases
+  waypointButton.icon:SetAtlas(C_SuperTrack.IsSuperTrackingUserWaypoint() and atlases.WAYPOINT
+    or atlases.MAP_PIN)
   local point = C_Map.GetUserWaypoint()
   waypointButton.x, waypointButton.y = nil, nil
   if point then
@@ -103,28 +118,41 @@ local function RefreshCorpse()
   PlaceMarker(corpseButton)
 end
 
--- A click on a pin: left makes it the waypoint, right removes it.
+-- A click on a pin: left makes it the waypoint, Shift shares it in chat (as the waypoint), right
+-- removes it.
 local function OnPinClick(button, mouseButton)
   local pins = Module.global.pins
   local pin = pins[button.index]
   if not pin then
     return
   end
-  if mouseButton == "RightButton" then
+  local sounds = Jukahama.Style.ClickSounds
+  if IsModifiedClick("CHATLINK") then
+    SetWaypoint(pin.mapID, pin.north, pin.west)
+    ShareWaypoint()
+  elseif mouseButton == "RightButton" then
     table.remove(pins, button.index)
     OnMarkerLeave(button)
     Markers:RefreshPins()
+    C_Sound.PlaySound(sounds.OFF)
   else
     SetWaypoint(pin.mapID, pin.north, pin.west)
+    C_Sound.PlaySound(sounds.ON)
   end
 end
 
--- A click on the waypoint: left tracks it, right clears it.
+-- A click on the waypoint: left tracks it or stops, Shift shares it in chat, right clears it.
 local function OnWaypointClick(_, mouseButton)
-  if mouseButton == "RightButton" then
+  local sounds = Jukahama.Style.ClickSounds
+  if IsModifiedClick("CHATLINK") then
+    ShareWaypoint()
+  elseif mouseButton == "RightButton" then
     C_Map.ClearUserWaypoint()
+    C_Sound.PlaySound(sounds.OFF)
   else
-    C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+    local isTracking = not C_SuperTrack.IsSuperTrackingUserWaypoint()
+    C_SuperTrack.SetSuperTrackedUserWaypoint(isTracking)
+    C_Sound.PlaySound(isTracking and sounds.ON or sounds.OFF)
   end
 end
 
@@ -134,8 +162,8 @@ function Markers:RefreshPins()
   for index, pin in ipairs(pins) do
     local button = pinButtons[index]
     if not button then
-      button = CreateMarker(L["Map pin"],
-        { L["Click: set as waypoint"], L["Right-click: remove"] }, OnPinClick)
+      button = CreateMarker(L["Map pin"], { L["Click: set as waypoint"],
+        L["Shift-click: share in chat"], L["Right-click: remove"] }, OnPinClick)
       button.icon:SetAtlas(Jukahama.Style.Atlases.MAP_PIN)
       button.index = index
       pinButtons[index] = button
@@ -146,6 +174,15 @@ function Markers:RefreshPins()
   for index = #pins + 1, #pinButtons do
     pinButtons[index].x = nil
     pinButtons[index]:Hide()
+  end
+end
+
+-- Makes an atlas point the game's waypoint, without a pin (Ctrl-click on the map).
+function Markers:SetWaypointAt(atlasX, atlasY)
+  local mapID, north, west = ns.Data:GetAtlasWorldPosition(atlasX, atlasY)
+  if mapID then
+    SetWaypoint(mapID, north, west)
+    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
   end
 end
 
@@ -167,8 +204,8 @@ function Markers:Create(parent)
   layer = CreateFrame("Frame", nil, parent)
   layer:SetSize(1, 1)
   layer:SetFrameLevel(parent:GetFrameLevel() + Style.Map.FRAME_LEVELS.MARKERS)
-  waypointButton = CreateMarker(L["Waypoint"],
-    { L["Click: track"], L["Right-click: clear"] }, OnWaypointClick)
+  waypointButton = CreateMarker(L["Waypoint"], { L["Click: track or stop tracking"],
+    L["Shift-click: share in chat"], L["Right-click: clear"] }, OnWaypointClick)
   waypointButton.icon:SetAtlas(Style.Atlases.WAYPOINT)
   -- Above the pins: a pin that is the waypoint shows as the waypoint.
   waypointButton:SetFrameLevel(layer:GetFrameLevel() + 2)
@@ -177,11 +214,21 @@ function Markers:Create(parent)
   corpseButton.icon:SetTexCoord(unpack(Style.Map.CORPSE_TEXCOORD))
 end
 
+-- Resizes the pins, the waypoint and the corpse marker.
+function Markers:SetSize(size)
+  waypointButton:SetSize(size, size)
+  corpseButton:SetSize(size, size)
+  for _, button in ipairs(pinButtons) do
+    button:SetSize(size, size)
+  end
+end
+
 -- Starts or stops following the waypoint and the player's death, as the map opens or closes;
 -- opening shows everything afresh.
 function Markers:SetActive(isActive)
   if isActive then
     Module:RegisterEvent(WAYPOINT_EVENT, RefreshWaypoint)
+    Module:RegisterEvent(TRACKING_EVENT, RefreshWaypoint)
     for _, event in ipairs(DEATH_EVENTS) do
       Module:RegisterEvent(event, RefreshCorpse)
     end
@@ -190,6 +237,7 @@ function Markers:SetActive(isActive)
     RefreshCorpse()
   else
     Module:UnregisterEvent(WAYPOINT_EVENT)
+    Module:UnregisterEvent(TRACKING_EVENT)
     for _, event in ipairs(DEATH_EVENTS) do
       Module:UnregisterEvent(event)
     end

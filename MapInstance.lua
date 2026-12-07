@@ -90,6 +90,10 @@ local isBuilding = false
 local isBrowsing = false
 -- Called on a right-click in the view: back to the world map.
 local onExit
+-- Whether the camera keeps the player in the middle ("Center on me"), and what to call when a
+-- drag stops that.
+local isFollowing = false
+local onFollowStop
 -- Colours the floor buttons (defined further down, after ShowFloor, which their clicks call).
 local ColorFloorButtons
 
@@ -268,6 +272,12 @@ local function Place()
   return isPending
 end
 
+-- Puts the player's marker at its spot for the camera.
+local function AnchorPlayer()
+  playerMarker:SetPoint("CENTER", view, "CENTER", (markerX - camX) / yardsPerPixel,
+    -(markerY - camY) / yardsPerPixel)
+end
+
 -- Glides the player's marker towards where MapInstancePosition.lua last found them, so the fits'
 -- small differences do not shake it, or hides it while there is no point.
 local function PlacePlayer(elapsed)
@@ -284,8 +294,7 @@ local function PlacePlayer(elapsed)
     local step = min(1, elapsed * PLAYER_GLIDE_SPEED)
     markerX, markerY = markerX + (x - markerX) * step, markerY + (y - markerY) * step
   end
-  playerMarker:SetPoint("CENTER", view, "CENTER", (markerX - camX) / yardsPerPixel,
-    -(markerY - camY) / yardsPerPixel)
+  AnchorPlayer()
 end
 
 -- Returns how far in the zoom may go: past level 0's own detail, so small dungeons zoom too.
@@ -333,7 +342,7 @@ end
 
 -- Shows a marker's name, and its floor where the dungeon has several, in a tooltip.
 local function OnMarkerEnter(marker)
-  GameTooltip:SetOwner(marker, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(marker)
   GameTooltip:SetText(marker.label)
   if #shownFloors > 1 then
     GameTooltip:AddLine(L["%dF"]:format(marker.floor), 1, 1, 1)
@@ -361,7 +370,8 @@ local function GetJournal()
   return nil
 end
 
--- A boss marker was clicked: shows its loot on the Warband Journal's page beside the map.
+-- A boss marker was clicked: shows its loot on the Warband Journal's dungeons page beside the
+-- map.
 local function OnMarkerMouseUp(marker, button)
   local journal = GetJournal()
   if button == "LeftButton" and marker.bossName and marker:IsMouseOver() and journal then
@@ -641,7 +651,8 @@ local function LayOutWingButtons()
   if count > 0 then
     floorPanel:SetPoint("TOPLEFT", wingPanel, "BOTTOMLEFT", 0, -Style.Layout.SPACING)
   else
-    floorPanel:SetPoint("TOPLEFT", Style.Map.EDGE_OFFSET, -Style.Map.EDGE_OFFSET)
+    -- No wings: the floors take the wing picker's place, under the search box.
+    floorPanel:SetPoint("TOPLEFT", wingPanel, "TOPLEFT")
   end
   ColorWingButtons()
 end
@@ -722,7 +733,8 @@ local function OnViewWheel(_, delta)
   if not shownDungeon or not maxYardsPerPixel then
     return
   end
-  local factor = delta > 0 and 1 / ns.ZOOM_STEP or ns.ZOOM_STEP
+  local zoomStep = ns.GetZoomStep()
+  local factor = delta > 0 and 1 / zoomStep or zoomStep
   targetYardsPerPixel = max(GetMinYardsPerPixel(),
     min(maxYardsPerPixel, targetYardsPerPixel * factor))
   zoomOffsetX, zoomOffsetY = GetCursorOffset()
@@ -730,9 +742,12 @@ local function OnViewWheel(_, delta)
   zoomY = camY + zoomOffsetY * yardsPerPixel
 end
 
--- Starts a pan; a drag ends any zoom glide where it is.
+-- Starts a pan; a drag ends any zoom glide where it is, and stops following the player.
 local function OnViewMouseDown(_, mouseButton)
   if mouseButton == "LeftButton" then
+    if isFollowing and onFollowStop then
+      onFollowStop()
+    end
     isDragging = true
     dragX, dragY = GetCursorPosition()
     targetYardsPerPixel = yardsPerPixel
@@ -761,28 +776,46 @@ function Instance:Update(elapsed)
       PlacePlayer(elapsed)
     end
   end
+  local isMoved = false
   if isDragging then
     local x, y = GetCursorPosition()
-    if x == dragX and y == dragY and not isBuilding then
-      return
+    if x ~= dragX or y ~= dragY then
+      local scale = view:GetEffectiveScale()
+      -- Screen y grows up; the map's y grows south.
+      camX = camX - (x - dragX) / scale * yardsPerPixel
+      camY = camY + (y - dragY) / scale * yardsPerPixel
+      dragX, dragY = x, y
+      isMoved = true
     end
-    local scale = view:GetEffectiveScale()
-    -- Screen y grows up; the map's y grows south.
-    camX = camX - (x - dragX) / scale * yardsPerPixel
-    camY = camY + (y - dragY) / scale * yardsPerPixel
-    dragX, dragY = x, y
   elseif yardsPerPixel ~= targetYardsPerPixel then
-    local step = min(1, elapsed * ns.ZOOM_SPEED)
+    local step = min(1, elapsed * ns.GetZoomSpeed())
     yardsPerPixel = yardsPerPixel * (targetYardsPerPixel / yardsPerPixel) ^ step
     if abs(yardsPerPixel / targetYardsPerPixel - 1) < ns.ZOOM_SNAP then
       yardsPerPixel = targetYardsPerPixel
     end
-    camX = zoomX - zoomOffsetX * yardsPerPixel
-    camY = zoomY - zoomOffsetY * yardsPerPixel
-  elseif not isBuilding then
+    -- While following, the zoom keeps the player in the middle instead of the cursor's point.
+    if not isFollowing then
+      camX = zoomX - zoomOffsetX * yardsPerPixel
+      camY = zoomY - zoomOffsetY * yardsPerPixel
+    end
+    isMoved = true
+  end
+  -- Following: the camera glides towards the player's marker, as on the world map.
+  if isFollowing and not isDragging and not isBrowsing and markerX then
+    local snap = ns.FOLLOW_SNAP_PIXELS * yardsPerPixel
+    if abs(markerX - camX) > snap or abs(markerY - camY) > snap then
+      local step = min(1, elapsed * ns.FOLLOW_SPEED)
+      camX, camY = camX + (markerX - camX) * step, camY + (markerY - camY) * step
+      isMoved = true
+    end
+  end
+  if not isMoved and not isBuilding then
     return
   end
   isBuilding = Place()
+  if isMoved and markerX and playerMarker:IsShown() then
+    AnchorPlayer()
+  end
 end
 
 -- True while the player is in an instance (dungeon, raid) off the world map that the map data has
@@ -950,19 +983,33 @@ function Instance:Create(parent)
   view:SetScript("OnMouseDown", OnViewMouseDown)
   view:SetScript("OnMouseUp", OnViewMouseUp)
 
+  -- The floor buttons and the wing picker sit under the map's search box (MapSearch.lua), which
+  -- stays over the instance view.
+  local panelTop = metrics.EDGE_OFFSET * 2 + metrics.SEARCH_PADDING * 2
+    + Style.Toolbar.SEARCH_HEIGHT
   floorPanel = CreateFrame("Frame", nil, parent, Style.Templates.FLOATING_PANEL)
-  floorPanel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -metrics.EDGE_OFFSET)
+  floorPanel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -panelTop)
   floorPanel:SetFrameLevel(parent:GetFrameLevel() + metrics.FRAME_LEVELS.CONTROLS)
   -- Clicks on the panel must not start a pan of the map below.
   floorPanel:EnableMouse(true)
   floorPanel:Hide()
   -- The wing picker, where the floor buttons would be; they go under it.
   wingPanel = CreateFrame("Frame", nil, parent, Style.Templates.FLOATING_PANEL)
-  wingPanel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -metrics.EDGE_OFFSET)
+  wingPanel:SetPoint("TOPLEFT", metrics.EDGE_OFFSET, -panelTop)
   wingPanel:SetFrameLevel(parent:GetFrameLevel() + metrics.FRAME_LEVELS.CONTROLS)
   wingPanel:EnableMouse(true)
   wingPanel:Hide()
   CreateWingButtons()
+end
+
+-- Starts or stops keeping the player in the middle of the view ("Center on me").
+function Instance:SetFollowing(isOn)
+  isFollowing = isOn
+end
+
+-- Sets what a drag in the view calls as it stops following the player.
+function Instance:SetOnFollowStop(callback)
+  onFollowStop = callback
 end
 
 -- Sets what a right-click on the view does (the map window's way back to the world map).

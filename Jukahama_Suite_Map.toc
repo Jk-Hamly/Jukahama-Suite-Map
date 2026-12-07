@@ -2,7 +2,7 @@
 ## Title: Jukahama Suite - Map
 ## IconTexture: Interface\Icons\INV_Misc_Gear_01
 ## Notes: Replaces the world map with one seamless, zoomable map of both continents, with place search and markers.
-## Version: 0.1.17
+## Version: 0.1.18
 ## Dependencies: Jukahama_Suite_Core, Jukahama_Suite_Map_Data
 ## Group: Jukahama_Suite_Core
 
@@ -28,4 +28,5 @@ MapAddonDrawer.lua
 MapInstancePosition.lua
 MapInstance.lua
 MapWindow.lua
+MapDock.lua
 Options.lua

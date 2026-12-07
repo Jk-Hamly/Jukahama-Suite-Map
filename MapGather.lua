@@ -20,9 +20,9 @@ Gather.ADDON = "GatherMate2"
 local MAX_YARDS_PER_PIXEL = 6
 
 local layer
--- While listing: the zones still to ask, the next one, and the buckets being filled. isDirty is
--- set when GatherMate2 changed its nodes, until listing starts again.
-local zonesToAsk, nextZone, newBuckets
+-- The listing under way (a task, ListAll) and the buckets it fills. isDirty is set when
+-- GatherMate2 changed its nodes, until listing starts again.
+local listing, newBuckets
 local isDirty = true
 local isHooked = false
 -- One zone position, reused to find each zone's corners.
@@ -77,6 +77,7 @@ local function AskZone(GatherMate, uiMapID)
       for coord, nodeID in GatherMate:GetNodesForZone(zone, nodeType) do
         local nx, ny = GatherMate:DecodeLoc(coord)
         nodeID = replacements and replacements[nodeID] or nodeID
+        ns.PointLayer:PauseTask()
         ns.PointLayer:AddNode(newBuckets, { x = x0 + nx * (x1 - x0), y = y0 + ny * (y1 - y0),
           texture = textures and textures[nodeID], alpha = alpha,
           title = GatherMate:GetNameForNode(nodeType, nodeID) })
@@ -85,21 +86,25 @@ local function AskZone(GatherMate, uiMapID)
   end
 end
 
--- Lists nodes zone by zone until the deadline; the finished list replaces the shown one at once.
+-- Lists every zone's nodes as one task over frames (ns.PointLayer:ResumeTask), pausing within a
+-- zone too; the finished list replaces the shown one at once.
+local function ListAll(GatherMate)
+  newBuckets = ns.PointLayer:NewBuckets()
+  for _, uiMapID in ipairs(ns.Data:GetZoneMaps()) do
+    ns.PointLayer:PauseTask()
+    AskZone(GatherMate, uiMapID)
+  end
+  layer:SetBuckets(newBuckets)
+  newBuckets = nil
+end
+
+-- Lists nodes until the deadline, starting again when they changed.
 local function Collect(GatherMate, deadline)
   if isDirty then
     isDirty = false
-    zonesToAsk, nextZone, newBuckets = ns.Data:GetZoneMaps(), 1, ns.PointLayer:NewBuckets()
+    listing = coroutine.create(ListAll)
   end
-  while nextZone <= #zonesToAsk do
-    if debugprofilestop() > deadline then
-      return
-    end
-    AskZone(GatherMate, zonesToAsk[nextZone])
-    nextZone = nextZone + 1
-  end
-  layer:SetBuckets(newBuckets)
-  newBuckets, zonesToAsk = nil, nil
+  listing = ns.PointLayer:ResumeTask(listing, deadline, GatherMate)
 end
 
 -- Names a node in a tooltip.
@@ -107,7 +112,7 @@ local function OnNodeEnter(button, node)
   if not node.title then
     return
   end
-  GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+  ns.SetTooltipOwner(button)
   GameTooltip:SetText(node.title)
   GameTooltip:Show()
 end
@@ -124,7 +129,7 @@ end
 
 -- True while GatherMate2's nodes are being listed, or those in view placed.
 function Gather:IsPending()
-  return GetGatherMate() ~= nil and (isDirty or zonesToAsk ~= nil or layer:IsPending())
+  return GetGatherMate() ~= nil and (isDirty or listing ~= nil or layer:IsPending())
 end
 
 -- Lists GatherMate2's nodes, and shows those in view when zoomed in to zone level, all until
@@ -132,7 +137,7 @@ end
 -- left waiting on the list.
 function Gather:Draw(camX, camY, yardsPerPixel, width, height, deadline)
   local GatherMate = GetGatherMate()
-  if GatherMate and (isDirty or zonesToAsk) then
+  if GatherMate and (isDirty or listing) then
     Collect(GatherMate, deadline)
   end
   if not GatherMate or not IsAddonShown() then
@@ -140,6 +145,7 @@ function Gather:Draw(camX, camY, yardsPerPixel, width, height, deadline)
     return
   end
   local size = Jukahama.Style.Map.GATHER_NODE_SIZE * (GatherMate.db.profile.scale or 1)
+    * ns.module.db.addonIconScale / 100
   if size ~= layer.size then
     layer:SetSize(size)
   end
