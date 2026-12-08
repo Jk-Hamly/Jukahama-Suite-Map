@@ -30,6 +30,10 @@ local function DropSeaFills(map, sea)
   end
 end
 
+-- Each continent's Map table ID by its map key (map-asset-instructions.md section 3), for map data
+-- shipped without its own (map.id, missing from the 2026-12-08 ship).
+local CONTINENT_IDS = { azeroth = 0, kalimdor = 1 }
+
 -- Indexes the shipped maps and works out the world's bounds.
 function Data:Initialize()
   local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
@@ -38,6 +42,7 @@ function Data:Initialize()
     local map = MapGenData.maps[key]
     maps[#maps + 1] = map
     DropSeaFills(map, MapGenData.atlas.sea)
+    map.id = map.id or CONTINENT_IDS[key]
     local id = map.id
     mapsById[id], idsByMap[map] = map, id
     local bounds = map.atlas.bounds
