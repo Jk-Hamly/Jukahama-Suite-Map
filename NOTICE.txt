@@ -1,0 +1,21 @@
+Jukahama Map - notices
+
+The addon's code is under the MIT License (LICENSE.txt). Some of its data files are not:
+
+- DungeonLoot.lua and DungeonQuests.lua: Data from ForeverDB.net (https://foreverdb.net),
+  under the GNU General Public License v3.0 (https://www.gnu.org/licenses/gpl-3.0.html) with
+  ForeverDB.net's attribution term (GPL-3.0 section 7(b)): any reuse must keep this credit.
+  They also hold data from cMaNGOS classic-db (https://github.com/cmangos/classic-db, GPL-3.0),
+  forever-db (https://github.com/foreverfraddons/forever-db, GPL-3.0), and game facts (bosses
+  and item IDs) from Dungeon Journal by Exehn
+  (https://www.curseforge.com/wow/addons/dungeonjournal). These two files are under the
+  GPL-3.0, not the MIT License.
+- InstanceAnchors.lua: flight master positions from World of Warcraft: Forever's client
+  tables (TaxiNodes, read through https://wago.tools), Blizzard Entertainment's game data.
+
+The map's images, zone data and townsfolk are in the separate Jukahama Map Data addon, which
+carries its own licence notice. The full list of sources is on the addon's Credits page
+(/jmap, Credits).
+
+World of Warcraft is a trademark of Blizzard Entertainment, Inc. This project is not
+affiliated with or endorsed by Blizzard Entertainment.
