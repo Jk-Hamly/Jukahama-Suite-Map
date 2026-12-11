@@ -1,8 +1,7 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
 local debugprofilestop = debugprofilestop
 local GameTooltip = GameTooltip
@@ -76,7 +75,7 @@ end
 -- A click on a port shows the map it leads to.
 local function OnPointClick(button)
   if button.linkedUiMapID then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
     Module:ShowZoneMap(button.linkedUiMapID)
   end
 end
@@ -168,7 +167,7 @@ local function Collect(deadline)
     local key = point.atlas == UNDISCOVERED_ATLAS and "undiscovered" or point.kind
     counts[key] = (counts[key] or 0) + 1
   end
-  Jukahama:Debug(("Map: %d maps; %d known, %d undiscovered, %d enemy flight paths; %d ports")
+  ns:Debug(("Map: %d maps; %d known, %d undiscovered, %d enemy flight paths; %d ports")
     :format(#mapsToAsk, counts.flightPaths or 0, counts.undiscovered or 0,
       counts.enemyFlightPaths or 0, counts.ports or 0))
 end
@@ -201,12 +200,20 @@ local function OnTaxiMapChanged()
     return
   end
   local known = Legend:GetKnownFlightPaths()
-  -- UNVERIFIED: that a flight master lists only known flight paths, each Current or Reachable.
+  -- A flight master lists the flight paths the player knows: Current (here), Reachable, and
+  -- Unreachable (known, but no route to it from here; Blizzard's flight map hides those). All
+  -- are known, so Unreachable ones are no longer left green.
+  -- UNVERIFIED: that Forever's flight masters list no undiscovered flight paths as Unreachable;
+  -- the debug line below names the Unreachable ones, to check against the player's own.
+  local unreachable
   for _, node in ipairs(C_TaxiMap.GetAllTaxiNodes(mapID)) do
-    if node.state ~= Enum.FlightPathState.Unreachable then
-      known[node.nodeID] = true
+    known[node.nodeID] = true
+    if node.state == Enum.FlightPathState.Unreachable then
+      unreachable = (unreachable and unreachable .. ", " or "") .. node.name
     end
   end
+  ns:Debug(("Map: flight master on map %d; unreachable but known: %s"):format(mapID,
+    unreachable or "none"))
   AskAgain()
 end
 
@@ -221,7 +228,7 @@ end
 -- opened.
 function Legend:Watch()
   for _, event in ipairs(TAXI_EVENTS) do
-    Jukahama.Events:Register(Legend, event, OnTaxiMapChanged)
+    ns.Events:Register(Legend, event, OnTaxiMapChanged)
   end
 end
 
@@ -274,7 +281,7 @@ end
 -- Returns the legend's columns, each its sections top to bottom: { label, kinds }.
 local function GetSections()
   local Places = ns.Places
-  local icons = Jukahama.Style.Map.PLACE_ICONS
+  local icons = ns.Style.Map.PLACE_ICONS
   local function WithIcons(kinds)
     local list = {}
     for _, kind in ipairs(kinds) do
@@ -289,7 +296,7 @@ local function GetSections()
     travel[#travel + 1] = kind
   end
   travel[#travel + 1] = { key = Places.DUNGEONS.key, label = Places.DUNGEONS.label,
-    atlas = Jukahama.Style.Map.DUNGEON_ATLAS }
+    atlas = ns.Style.Map.DUNGEON_ATLAS }
   local townsfolk = WithIcons(Places.TOWNSFOLK)
   local trainers = WithIcons(Places.TRAINERS)
   trainers[#trainers + 1] = { key = Places.OTHER_CLASSES_KEY, label = L["Other classes'"] }
@@ -331,7 +338,7 @@ local function AcquireRow(rowType, index)
   if row then
     return row
   end
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   local content = panel.content
   if rowType == "heading" then
@@ -351,7 +358,7 @@ end
 
 -- Shows a checkbox row for a kind at offset (x, y) in the panel's content; returns its width.
 local function ShowKindRow(row, kind, x, y)
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local gap = metrics.LEGEND_GAP
   row.kind = kind
   row:ClearAllPoints()
@@ -385,7 +392,7 @@ end
 -- heading and then a checkbox per kind; a section with no kinds (no addons' icons yet), and a
 -- column left with none, is left out.
 local function LayoutPanel()
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local padding, rowHeight, gap = metrics.SEARCH_PADDING, metrics.LEGEND_ROW_HEIGHT,
     metrics.LEGEND_GAP
   local x, height = 0, 0
@@ -460,7 +467,7 @@ end
 -- its bottom-right corner level with the button's foot: a
 -- three columns of sections (LayoutPanel), each a heading and a checkbox per kind with its icon.
 local function CreatePanel(parent, anchor)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   local padding, gap = metrics.SEARCH_PADDING, metrics.LEGEND_GAP
   panel = CreateFrame("Frame", nil, parent, Style.Templates.FLOATING_PANEL)
@@ -491,7 +498,7 @@ function Legend:Create(parent, anchor)
   layer = CreateFrame("Frame", nil, parent)
   layer:SetSize(1, 1)
   -- Below other addons' icons (MapPins.lua) and the player arrow.
-  layer:SetFrameLevel(parent:GetFrameLevel() + Jukahama.Style.Map.FRAME_LEVELS.PLACES)
+  layer:SetFrameLevel(parent:GetFrameLevel() + ns.Style.Map.FRAME_LEVELS.PLACES)
   CreatePanel(parent, anchor)
   self:ApplySettings()
 end
@@ -503,15 +510,15 @@ function Legend:SetPlaceSize(size)
   end
 end
 
--- Opens or closes the legend panel, with the suite's on and off click sounds.
+-- Opens or closes the legend panel, with the on and off click sounds.
 function Legend:TogglePanel()
   local isShown = not panel:IsShown()
   -- One menu open on the map at a time: opening this closes any other.
   if isShown then
-    Jukahama.Style:ClosePopupsIn(panel:GetParent())
+    ns.Style:ClosePopupsIn(panel:GetParent())
   end
   panel:SetShown(isShown)
-  local sounds = Jukahama.Style.ClickSounds
+  local sounds = ns.Style.ClickSounds
   C_Sound.PlaySound(isShown and sounds.ON or sounds.OFF)
 end
 

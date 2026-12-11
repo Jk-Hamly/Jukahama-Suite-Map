@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local debugprofilestop = debugprofilestop
 local floor = math.floor
@@ -83,7 +82,7 @@ local function GetFade(frame, key)
     fade = frame:CreateAnimationGroup()
     fade:SetToFinalAlpha(true)
     fade.alpha = fade:CreateAnimation("Alpha")
-    fade.alpha:SetDuration(Jukahama.Style.Map.ICON_FADE_SECONDS)
+    fade.alpha:SetDuration(ns.Style.Map.ICON_FADE_SECONDS)
     if key == "fadeOut" then
       fade.alpha:SetToAlpha(0)
       fade:SetScript("OnFinished", OnFadeOutFinished)

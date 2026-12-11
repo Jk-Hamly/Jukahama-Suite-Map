@@ -1,7 +1,6 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
+local L = ns.L
 
 local GetCursorPosition = GetCursorPosition
 local abs, floor, max, min = math.abs, math.floor, math.max, math.min
@@ -32,9 +31,6 @@ local LEVEL_SWITCH_FACTOR = 2
 local TOP_SUBLEVEL = 7
 local BOTTOM_SUBLEVEL = -8
 
--- The module whose journal a boss marker opens on its boss (a soft link: without it, a boss
--- marker only shows its name).
-local JOURNAL_MODULE = "WarbandJournal"
 -- The player's marker glides to each new fit rather than jumping: the share of the way it goes
 -- per second (exponential), and how far away (yards) a fit is a jump made at once (the first
 -- one, a port).
@@ -198,7 +194,7 @@ local function StackPiece(piece)
     piece:SetDrawLayer("ARTWORK", TOP_SUBLEVEL)
     piece:SetVertexColor(brightness, brightness, brightness)
   else
-    local dim = Jukahama.Style.Map.INSTANCE_FLOOR_DIM * brightness
+    local dim = ns.Style.Map.INSTANCE_FLOOR_DIM * brightness
     piece:SetDrawLayer("ARTWORK", min(BOTTOM_SUBLEVEL + piece.floor - 1, TOP_SUBLEVEL - 1))
     piece:SetVertexColor(dim, dim, dim)
   end
@@ -271,7 +267,7 @@ local function BuildCanvas(level, deadline)
     canvas.timedFrames = canvas.timedFrames + 1
     canvas.timedMs = canvas.timedMs + debugprofilestop() - loopStart
     if isDone then
-      Jukahama:Debug(("Map: %s wing %d, level %d: %d pieces in %d frames, %.0f ms (%.1f ms"
+      ns:Debug(("Map: %s wing %d, level %d: %d pieces in %d frames, %.0f ms (%.1f ms"
         .. " building)"):format(shownDungeon.name, shownWing, level, canvas.count,
           canvas.timedFrames, debugprofilestop() - canvas.timedFrom, canvas.timedMs))
       canvas.timedFrom = nil
@@ -302,7 +298,7 @@ local function Place()
   camX = max(extent[1], min(extent[3], camX))
   camY = max(extent[2], min(extent[4], camY))
   local wantsFine = yardsPerPixel < shownDungeon.levels[FINE_LEVEL].ypp * LEVEL_SWITCH_FACTOR
-  local deadline = debugprofilestop() + Jukahama.Style.Map.FRAME_BUDGET_MS
+  local deadline = debugprofilestop() + ns.Style.Map.FRAME_BUDGET_MS
   -- The base level first, then the fine one, each within the frame budget. The base one always
   -- shows, under the fine one, so a fine piece not yet built or loaded shows the base one beneath
   -- it rather than a gap: the map sharpens as the fine pieces come, and never flickers.
@@ -350,7 +346,7 @@ end
 
 -- Returns how far in the zoom may go: past level 0's own detail, so small dungeons zoom too.
 local function GetMinYardsPerPixel()
-  return shownDungeon.levels[BASE_LEVEL].ypp * Jukahama.Style.Map.INSTANCE_ZOOM_IN_FACTOR
+  return shownDungeon.levels[BASE_LEVEL].ypp * ns.Style.Map.INSTANCE_ZOOM_IN_FACTOR
 end
 
 -- Lets the zoom go out until the whole dungeon fits the view, keeps the zoom within that and the
@@ -426,22 +422,11 @@ local function OnMarkerLeave(marker)
   marker.glow:Hide()
 end
 
--- Returns the Warband Journal module when it is loaded and running, or nil.
-local function GetJournal()
-  local journal = Jukahama:GetModule(JOURNAL_MODULE)
-  if journal and journal.isEnabled and journal.ShowBoss then
-    return journal
-  end
-  return nil
-end
-
--- A boss marker was clicked: shows its loot on the Warband Journal's dungeons page beside the
--- map.
+-- A boss marker was clicked: shows its loot on the dungeons and raids page beside the map.
 local function OnMarkerMouseUp(marker, button)
-  local journal = GetJournal()
-  if button == "LeftButton" and marker.bossName and marker:IsMouseOver() and journal then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
-    journal:ShowBoss(ns.module, shownDungeon.id, marker.bossName)
+  if button == "LeftButton" and marker.bossName and marker:IsMouseOver() then
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
+    ns.dungeons:ShowBoss(ns.map, shownDungeon.id, marker.bossName)
   end
 end
 
@@ -459,8 +444,8 @@ local function GetMarker()
     marker.portrait:SetPoint("CENTER")
     marker.ring = marker:CreateTexture(nil, "ARTWORK", nil, 1)
     marker.ring:SetAllPoints()
-    marker.ring:SetTexture(Jukahama.Style.Map.INSTANCE_BOSS_RING_FILE)
-    marker.ring:SetTexCoord(unpack(Jukahama.Style.Map.INSTANCE_BOSS_RING_TEXCOORD))
+    marker.ring:SetTexture(ns.Style.Map.INSTANCE_BOSS_RING_FILE)
+    marker.ring:SetTexCoord(unpack(ns.Style.Map.INSTANCE_BOSS_RING_TEXCOORD))
     -- The hover glow: the icon again, added on top, shown while the pointer is on a clickable one.
     marker.glow = marker:CreateTexture(nil, "OVERLAY")
     marker.glow:SetAllPoints()
@@ -477,7 +462,7 @@ end
 
 -- Sizes a marker for the place icon size: a boss's portrait in its ring larger than an icon.
 local function SizeMarker(marker, size)
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   if marker.displayID then
     size = size * metrics.INSTANCE_BOSS_SCALE
     local portrait = size * metrics.INSTANCE_BOSS_PORTRAIT_SHARE
@@ -500,7 +485,7 @@ local function AddMarker(north, west, height, floor, atlas, label, bossName, dis
   -- The floor maps' yards: east and south of the map data's grid corner.
   local x, y = shownDungeon.H - west, shownDungeon.H - north
   local marker = GetMarker()
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   marker.displayID = displayID and displayID > 0 and displayID or nil
   local isPortrait = marker.displayID ~= nil
   marker.icon:SetShown(not isPortrait)
@@ -517,9 +502,9 @@ local function AddMarker(north, west, height, floor, atlas, label, bossName, dis
     marker.icon:SetAtlas(atlas)
     marker.glow:SetAtlas(atlas)
   end
-  SizeMarker(marker, ns.module.db.iconSizes.places)
+  SizeMarker(marker, ns.map.db.iconSizes.places)
   marker.label = label
-  marker.bossName = bossName and GetJournal() and bossName or nil
+  marker.bossName = bossName
   marker:SetMouseClickEnabled(marker.bossName ~= nil)
   marker.x, marker.y = x, y
   marker.floor = floor or GetFloorAt(shownDungeon, height)
@@ -531,7 +516,7 @@ end
 local function ListMarkers()
   markerCount = 0
   local places = MapGenData.places
-  local atlases = Jukahama.Style.Map
+  local atlases = ns.Style.Map
   local id = shownDungeon.id
   for _, point in ipairs(shownView.entrances or {}) do
     AddMarker(point.x, point.y, point.z or 0, point.floor, atlases.INSTANCE_ENTRANCE_ATLAS,
@@ -552,7 +537,7 @@ end
 
 -- Dims the markers off the floor on show, as their floors are, and keeps those on it on top.
 local function StackMarkers()
-  local dim = Jukahama.Style.Map.INSTANCE_FLOOR_DIM
+  local dim = ns.Style.Map.INSTANCE_FLOOR_DIM
   local base = markerLayer:GetFrameLevel() + 1
   for i = 1, markerCount do
     local marker = markers[i]
@@ -588,7 +573,7 @@ end
 
 -- Colours the floor buttons: the floor on show in its own colour, the others alike.
 function ColorFloorButtons()
-  local colors = Jukahama.Style.Map.INSTANCE_FLOOR_BUTTON
+  local colors = ns.Style.Map.INSTANCE_FLOOR_BUTTON
   for _, button in ipairs(floorButtons) do
     button.rect:SetColorTexture(unpack(button.floor == shownFloor and colors.SELECTED_COLOR
       or colors.COLOR))
@@ -597,7 +582,7 @@ end
 
 -- Sizes a floor button's rectangle, grown while the pointer is on it; its glow matches it.
 local function SizeFloorRect(button, isGrown)
-  local metrics = Jukahama.Style.Map.INSTANCE_FLOOR_BUTTON
+  local metrics = ns.Style.Map.INSTANCE_FLOOR_BUTTON
   local grow = isGrown and metrics.GROW or 1
   button.rect:SetSize(metrics.WIDTH * grow, metrics.HEIGHT * grow)
 end
@@ -615,7 +600,7 @@ end
 -- Puts the clicked button's floor on top.
 local function OnFloorButtonClick(button)
   if button.floor ~= shownFloor then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
     ShowFloor(button.floor)
   end
 end
@@ -623,7 +608,7 @@ end
 -- Creates one floor button: a rectangle centred in a slot with room for it to grow, its glow,
 -- and the floor's name (1F, 2F...) to its right. The whole row is the button.
 local function CreateFloorButton()
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map.INSTANCE_FLOOR_BUTTON
   local button = CreateFrame("Button", nil, floorPanel)
   button:SetSize(metrics.WIDTH * metrics.GROW + Style.Layout.SPACING + metrics.LABEL_WIDTH,
@@ -647,7 +632,7 @@ end
 
 -- Stacks a button per floor on show, the top floor highest, and sizes the panel round them.
 local function LayOutFloorButtons()
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map.INSTANCE_FLOOR_BUTTON
   local padding = Style.Map.SEARCH_PADDING
   local count = #shownFloors
@@ -687,7 +672,7 @@ end
 -- Lays out the wing picker, a button per wing of an instance with several, by the wing's name,
 -- and sizes the panel round them; the floor buttons go under it.
 local function LayOutWingButtons()
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map.INSTANCE_WING_BUTTON
   local padding = Style.Map.SEARCH_PADDING
   local wings = shownDungeon.wings
@@ -750,7 +735,7 @@ end
 -- Shows the clicked button's wing.
 local function OnWingButtonClick(button)
   if button.wing ~= shownWing then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
     ShowDungeon(shownDungeon, button.wing)
   end
 end
@@ -758,7 +743,7 @@ end
 -- Makes the wing picker's buttons, one per wing of the instance with the most: a row with its
 -- name and a glow under the pointer.
 local function CreateWingButtons()
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map.INSTANCE_WING_BUTTON
   local most = 0
   for _, dungeon in pairs(MapGenData.dungeons or {}) do
@@ -958,12 +943,12 @@ end
 
 -- Shows the view for the player's instance, or keeps a dungeon opened from the world map.
 function Instance:Show()
-  local size = ns.module.db.iconSizes.groupMembers * Jukahama.Style.Map.INSTANCE_PLAYER_SCALE
+  local size = ns.Style.Map.INSTANCE_PLAYER_SIZE
   playerMarker:SetSize(size, size)
   if not isBrowsing then
     local dungeon = GetDungeon(select(8, GetInstanceInfo()))
     if not dungeon then
-      Jukahama:Debug("Map: no floor map for this instance")
+      ns:Debug("Map: no floor map for this instance")
       return
     end
     ShowDungeon(dungeon, FindPlayerWing(dungeon))
@@ -1063,7 +1048,7 @@ end
 -- canvases, above the world map's layers and below its controls; and the floor buttons in a panel
 -- where the world map has its search box, so the map looks the same in and out of instances.
 function Instance:Create(parent)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   view = CreateFrame("Frame", nil, parent)
   view:SetAllPoints()
@@ -1101,10 +1086,10 @@ function Instance:Create(parent)
   view:SetScript("OnSizeChanged", OnViewSizeChanged)
   -- Follows the game rendering portraits only while the view shows.
   view:HookScript("OnShow", function()
-    ns.module:RegisterEvent("PORTRAITS_UPDATED", OnPortraitsUpdated)
+    ns.map:RegisterEvent("PORTRAITS_UPDATED", OnPortraitsUpdated)
   end)
   view:HookScript("OnHide", function()
-    ns.module:UnregisterEvent("PORTRAITS_UPDATED")
+    ns.map:UnregisterEvent("PORTRAITS_UPDATED")
     -- Closed, or back on the world map: the player's own super-tracking back.
     ns.InstancePosition:Stop()
   end)

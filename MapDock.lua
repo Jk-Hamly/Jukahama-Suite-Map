@@ -1,13 +1,12 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
--- Panels other modules dock beside the map (the Warband Journal's dungeons, the quest log): one
+-- Panels docked beside the map (the dungeons, the quest log): one
 -- at a time, sliding out from under the map window's right edge as they open and back in as they
 -- close, the window moving aside to make room (shiftForPanels), cut off at the window's edge so
 -- the map always draws over them.
-local Module = ns.module
+local Module = ns.map
 
--- The panel another module docks beside the map (the Warband Journal's dungeons, the quest
+-- The panel docked beside the map (the dungeons, the quest
 -- log): one at a time; the panels whose closing is followed; how far the window has moved left to
 -- make room for the docked one (shiftForPanels), given back as it closes, where its slide aside
 -- started and where it ends; the frame running the panel's slides out from under the window and
@@ -37,7 +36,7 @@ end
 -- the window that share of the way aside.
 local function PlaceDocked(share)
   local window = Module.window
-  local overlap = Jukahama.Style.Map.DOCK_OVERLAP
+  local overlap = ns.Style.Map.DOCK_OVERLAP
   local x = -overlap - (1 - share) * (dockedPanel:GetWidth() - overlap)
   dockedPanel:SetPoint("TOPLEFT", window, "TOPRIGHT", x, 0)
   dockedPanel:SetPoint("BOTTOMLEFT", window, "BOTTOMRIGHT", x, 0)
@@ -49,7 +48,7 @@ end
 -- Slides the docked panel out (slowing as it nears its place) or back in under the window
 -- (gathering speed, as it closes); stops once there, hiding a closed panel.
 local function OnDockSlideUpdate(_, elapsed)
-  slideTime = math.min(1, slideTime + elapsed / Jukahama.Style.Map.DOCK_SLIDE_SECONDS)
+  slideTime = math.min(1, slideTime + elapsed / ns.Style.Map.DOCK_SLIDE_SECONDS)
   local eased = isClosingPanel and slideTime ^ 3 or 1 - (1 - slideTime) ^ 3
   slideShare = slideFrom + (slideTo - slideFrom) * eased
   PlaceDocked(slideShare)
@@ -81,7 +80,7 @@ local function OnDockedPanelHide(panel)
   end
   panelShift, shiftStart, shiftGoal = 0, 0, 0
 end
--- Docks a panel another module shows beside the map (the Warband Journal's dungeons, the quest
+-- Docks a panel shown beside the map (the dungeons, the quest
 -- log) to the window's right edge, as tall as the window, and shows it, moving the window left to
 -- make room (shiftForPanels); the one docked before closes, so only one sits there at a time. It
 -- becomes a child of the window (in dockClip), closed with it, and stands a little in under the
@@ -126,7 +125,7 @@ function Module:DockPanel(panel)
   dockClip:SetFrameLevel(math.max(0, window:GetFrameLevel() - 1))
   panel:SetFrameLevel(dockClip:GetFrameLevel())
   panel:ClearAllPoints()
-  Jukahama.Style:RegisterPopup(panel)
+  ns.Style:RegisterPopup(panel)
   if not followedPanels[panel] then
     followedPanels[panel] = true
     panel:HookScript("OnHide", OnDockedPanelHide)
@@ -139,7 +138,7 @@ function Module:DockPanel(panel)
   end
   -- Makes room for the panel: the window moves left by a share of the panel's width, no further
   -- than the screen's left edge (where it already stands counts), as the panel slides out.
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   shiftStart, shiftGoal = panelShift, 0
   if self.db.shiftForPanels then
     shiftGoal = math.max(0, math.min((panel:GetWidth() - metrics.DOCK_OVERLAP)
@@ -149,6 +148,11 @@ function Module:DockPanel(panel)
   PlaceDocked(0)
   panel:Show()
   StartDockSlide(1)
+end
+
+-- True while panel slides back in under the window to close: still shown, but on its way out.
+function Module:IsPanelClosing(panel)
+  return isClosingPanel and panel == dockedPanel
 end
 
 -- Closes a panel docked beside the map: it slides back in under the window (the window moving

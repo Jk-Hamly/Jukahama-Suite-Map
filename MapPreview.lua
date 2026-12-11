@@ -1,13 +1,11 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
--- A small, still view of the map for other modules: a spot drawn from the same tiles, centred on
--- it, and the location card made of it (the quest log's, the Warband Journal's dungeon entrance).
--- Other modules reach them through this module's CreatePreview and CreateLocationCard, and only
--- when it is loaded (a soft link, CLAUDE.md section 5).
+-- A small, still view of the map: a spot drawn from the same tiles, centred on it, and the
+-- location card made of it (the quest log's, the dungeons' entrance), which the quest log and
+-- dungeons reach through the map's CreatePreview and CreateLocationCard.
 local PreviewMixin = {}
 
 -- Keeps drawing while tiles are still being made or loaded; removed once they are in.
@@ -29,7 +27,7 @@ function PreviewMixin:Redraw()
   end
   local Tiles = ns.Tiles
   Tiles:Draw(self.renderer, self.atlasX, self.atlasY, self.yardsPerPixel, "surface", width,
-    height, debugprofilestop() + Jukahama.Style.Map.FRAME_BUDGET_MS)
+    height, debugprofilestop() + ns.Style.Map.FRAME_BUDGET_MS)
   self:SetScript("OnUpdate", Tiles:IsPending(self.renderer) and OnPreviewUpdate or nil)
 end
 
@@ -144,7 +142,7 @@ function PreviewMixin:ShowDungeon(instanceMapID, level, door)
     return false
   end
   self:SetCenter(x, y, level)
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local marker = PlaceMarker(self, 1, x, y)
   marker:SetVertexColor(1, 1, 1)
   marker:SetAtlas(isRaid and metrics.RAID_ATLAS or metrics.DUNGEON_ATLAS, true)
@@ -160,7 +158,7 @@ end
 
 -- Creates a preview filling parent. Returns it; show a quest on it with preview:ShowQuest.
 function Module:CreatePreview(parent)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local preview = CreateFrame("Frame", nil, parent)
   preview:SetAllPoints()
   preview:SetClipsChildren(true)
@@ -192,7 +190,7 @@ end
 local function OnCardClick(card)
   local atlasX, atlasY = card.preview:GetCenter()
   if atlasX then
-    Module:ShowAtlasPosition(atlasX, atlasY, Jukahama.Style.QuestLog.MAP_LEVEL)
+    Module:ShowAtlasPosition(atlasX, atlasY, ns.Style.QuestLog.MAP_LEVEL)
   end
 end
 
@@ -217,7 +215,7 @@ end
 -- line along its bottom (card.detail). Clicking it opens the map on the spot it shows. Its look
 -- is the quest log's card (Style.QuestLog); the caller places and sizes it.
 function Module:CreateLocationCard(parent)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.QuestLog
   local card = CreateFrame("Button", nil, parent)
   card:SetHeight(metrics.CARD_HEIGHT)

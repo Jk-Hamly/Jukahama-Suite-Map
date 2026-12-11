@@ -5,7 +5,7 @@ local UnitPosition = UnitPosition
 local issecretvalue = issecretvalue
 
 -- Positions on the one world map ("atlas" yards: east and south of its north-west corner), from
--- MapGen's data (Jukahama_Suite_Map_Data/assets/map-asset-instructions.md, sections 3 and 6).
+-- MapGen's data (Jukahama_Map_Data/assets/map-asset-instructions.md, sections 3 and 6).
 local Data = {}
 ns.Data = Data
 

@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local GameTooltip = GameTooltip
 
@@ -73,7 +72,7 @@ function RareScanner:Watch()
   if isHooked then
     EventRegistry:RegisterCallback("MapCanvas.MapSet", OnMapSet, RareScanner)
   else
-    Jukahama:Debug("Map: RareScanner's map pins were not found")
+    ns:Debug("Map: RareScanner's map pins were not found")
   end
 end
 
@@ -82,7 +81,7 @@ local function OnNodeEnter(button, node)
   ns.SetTooltipOwner(button)
   GameTooltip:SetText(node.name or RareScanner.ADDON)
   if node.count > 1 then
-    GameTooltip:AddLine(Jukahama.L["And %d more here"]:format(node.count - 1), 1, 1, 1)
+    GameTooltip:AddLine(ns.L["And %d more here"]:format(node.count - 1), 1, 1, 1)
   end
   GameTooltip:Show()
 end
@@ -111,32 +110,32 @@ end
 
 -- Shows the copied icons in view when zoomed in to zone level, until deadline.
 function RareScanner:Draw(camX, camY, yardsPerPixel, width, height, deadline)
-  if not isHooked or ns.module.db.hiddenAddons[self.ADDON] then
+  if not isHooked or ns.map.db.hiddenAddons[self.ADDON] then
     layer:Hide()
     return
   end
   if isDirty then
     Rebuild()
   end
-  local size = Jukahama.Style.Map.RARE_NODE_SIZE * ns.module.db.addonIconScale / 100
+  local size = ns.Style.Map.RARE_NODE_SIZE * ns.map.db.addonIconScale / 100
   if size ~= layer.size then
     layer:SetSize(size)
   end
-  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.module:GetZoomLimit("addons")))
+  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.map:GetZoomLimit("addons")))
   layer:Draw(camX, camY, yardsPerPixel, width, height, deadline)
 end
 
 -- Creates the icons' layer on the map, with the gathering nodes.
 function RareScanner:Create(parent)
-  layer = ns.PointLayer:Create(parent, Jukahama.Style.Map.FRAME_LEVELS.GATHER_NODES, {
-    size = Jukahama.Style.Map.RARE_NODE_SIZE, maxYardsPerPixel = MAX_YARDS_PER_PIXEL,
+  layer = ns.PointLayer:Create(parent, ns.Style.Map.FRAME_LEVELS.GATHER_NODES, {
+    size = ns.Style.Map.RARE_NODE_SIZE, maxYardsPerPixel = MAX_YARDS_PER_PIXEL,
     onEnter = OnNodeEnter,
   })
 end
 
 -- Calls add(name, addon, atlasX, atlasY) for every icon copied, while the legend shows them.
 function RareScanner:AddSearchMarkers(add)
-  if not layer or ns.module.db.hiddenAddons[self.ADDON] then
+  if not layer or ns.map.db.hiddenAddons[self.ADDON] then
     return
   end
   layer:ForEachNode(function(node)

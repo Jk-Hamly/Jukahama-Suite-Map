@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local debugprofilestop = debugprofilestop
 
@@ -72,7 +71,7 @@ end
 local function AskZone(handyNotes, uiMapID)
   local profile = handyNotes.db.profile
   local scale, alpha = profile.icon_scale or 1, profile.icon_alpha or 1
-  local size = Jukahama.Style.Map.HANDYNOTES_NODE_SIZE * ns.module.db.addonIconScale / 100
+  local size = ns.Style.Map.HANDYNOTES_NODE_SIZE * ns.map.db.addonIconScale / 100
   for pluginName, handler in pairs(handyNotes.plugins) do
     if profile.enabledPlugins[pluginName] and type(handler.GetNodes2) == "function" then
       for coord, nodeMapID, icon, nodeScale, nodeAlpha in handler:GetNodes2(uiMapID, false) do
@@ -111,7 +110,10 @@ local function Collect(handyNotes, deadline)
     isDirty = false
     listing = coroutine.create(ListAll)
   end
-  listing = ns.PointLayer:ResumeTask(listing, deadline, handyNotes)
+  -- Cleared first: a plugin's error is raised again, and must not be retried every frame.
+  local task = listing
+  listing = nil
+  listing = ns.PointLayer:ResumeTask(task, deadline, handyNotes)
 end
 
 -- Gives a button the fields HandyNotes' own pins carry, which some plugins read from self.
@@ -161,11 +163,11 @@ function HandyNotesNotes:Draw(camX, camY, yardsPerPixel, width, height, deadline
   if handyNotes and (isDirty or listing) then
     Collect(handyNotes, deadline)
   end
-  if not handyNotes or ns.module.db.hiddenAddons[self.ADDON] then
+  if not handyNotes or ns.map.db.hiddenAddons[self.ADDON] then
     layer:Hide()
     return
   end
-  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.module:GetZoomLimit("addons")))
+  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.map:GetZoomLimit("addons")))
   layer:Draw(camX, camY, yardsPerPixel, width, height, deadline)
 end
 
@@ -177,7 +179,7 @@ end
 
 -- Creates the notes' layer on the map, with the gathering nodes.
 function HandyNotesNotes:Create(parent)
-  layer = ns.PointLayer:Create(parent, Jukahama.Style.Map.FRAME_LEVELS.GATHER_NODES, {
+  layer = ns.PointLayer:Create(parent, ns.Style.Map.FRAME_LEVELS.GATHER_NODES, {
     maxYardsPerPixel = MAX_YARDS_PER_PIXEL, onEnter = OnNodeEnter, onLeave = OnNodeLeave,
     onClick = OnNodeClick,
   })

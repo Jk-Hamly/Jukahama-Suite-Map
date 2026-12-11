@@ -1,8 +1,7 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
 local GameTooltip = GameTooltip
 
@@ -75,7 +74,7 @@ end
 local function SetWaypoint(mapID, north, west)
   local uiMapID, position = ns.Data:GetZoneMapPosition(mapID, north, west)
   if not uiMapID or not C_Map.CanSetUserWaypointOnMap(uiMapID) then
-    Jukahama:Debug("Map: the game allows no waypoint here")
+    ns:Debug("Map: the game allows no waypoint here")
     return
   end
   C_Map.SetUserWaypoint(UiMapPoint.CreateFromVector2D(uiMapID, position))
@@ -88,12 +87,12 @@ local function ShareWaypoint()
     return
   end
   ChatFrameUtil.InsertLink(C_Map.GetUserWaypointHyperlink())
-  C_Sound.PlaySound(Jukahama.Style.ClickSounds.SHARE)
+  C_Sound.PlaySound(ns.Style.ClickSounds.SHARE)
 end
 
 -- Shows the game's waypoint, wherever it was set, tracked or not as the game's map shows it.
 local function RefreshWaypoint()
-  local atlases = Jukahama.Style.Atlases
+  local atlases = ns.Style.Atlases
   waypointButton.icon:SetAtlas(C_SuperTrack.IsSuperTrackingUserWaypoint() and atlases.WAYPOINT
     or atlases.MAP_PIN)
   local point = C_Map.GetUserWaypoint()
@@ -103,6 +102,14 @@ local function RefreshWaypoint()
       point.position)
   end
   PlaceMarker(waypointButton)
+end
+
+-- The tracked target changed: the waypoint's look follows, unless the instance position finder
+-- made the change (several a second, its own, given back as it stops).
+local function OnTrackingChanged()
+  if not ns.InstancePosition:IsRunning() then
+    RefreshWaypoint()
+  end
 end
 
 -- Shows the player's corpse, if they have one on these continents.
@@ -126,7 +133,7 @@ local function OnPinClick(button, mouseButton)
   if not pin then
     return
   end
-  local sounds = Jukahama.Style.ClickSounds
+  local sounds = ns.Style.ClickSounds
   if IsModifiedClick("CHATLINK") then
     SetWaypoint(pin.mapID, pin.north, pin.west)
     ShareWaypoint()
@@ -143,7 +150,7 @@ end
 
 -- A click on the waypoint: left tracks it or stops, Shift shares it in chat, right clears it.
 local function OnWaypointClick(_, mouseButton)
-  local sounds = Jukahama.Style.ClickSounds
+  local sounds = ns.Style.ClickSounds
   if IsModifiedClick("CHATLINK") then
     ShareWaypoint()
   elseif mouseButton == "RightButton" then
@@ -164,7 +171,7 @@ function Markers:RefreshPins()
     if not button then
       button = CreateMarker(L["Map pin"], { L["Click: set as waypoint"],
         L["Shift-click: share in chat"], L["Right-click: remove"] }, OnPinClick)
-      button.icon:SetAtlas(Jukahama.Style.Atlases.MAP_PIN)
+      button.icon:SetAtlas(ns.Style.Atlases.MAP_PIN)
       button.index = index
       pinButtons[index] = button
     end
@@ -182,7 +189,7 @@ function Markers:SetWaypointAt(atlasX, atlasY)
   local mapID, north, west = ns.Data:GetAtlasWorldPosition(atlasX, atlasY)
   if mapID then
     SetWaypoint(mapID, north, west)
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
   end
 end
 
@@ -200,7 +207,7 @@ end
 
 -- Creates the markers' layer, above other addons' icons and below the player arrow.
 function Markers:Create(parent)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   layer = CreateFrame("Frame", nil, parent)
   layer:SetSize(1, 1)
   layer:SetFrameLevel(parent:GetFrameLevel() + Style.Map.FRAME_LEVELS.MARKERS)
@@ -228,7 +235,7 @@ end
 function Markers:SetActive(isActive)
   if isActive then
     Module:RegisterEvent(WAYPOINT_EVENT, RefreshWaypoint)
-    Module:RegisterEvent(TRACKING_EVENT, RefreshWaypoint)
+    Module:RegisterEvent(TRACKING_EVENT, OnTrackingChanged)
     for _, event in ipairs(DEATH_EVENTS) do
       Module:RegisterEvent(event, RefreshCorpse)
     end

@@ -1,0 +1,61 @@
+## Interface: 16001
+## Title: Jukahama Map
+## IconTexture: Interface\Icons\INV_Misc_Map_01
+## Notes: One seamless, zoomable map of both continents, with the quest log and the dungeons and raids beside it.
+## Version: 0.2.0
+## Dependencies: Jukahama_Map_Data
+## SavedVariables: JukahamaMapDB
+
+Addon.lua
+Style.lua
+Database.lua
+DebugLog.lua
+Bindings.lua
+Movers.lua
+Settings.lua
+SettingsGeneral.lua
+Credits.lua
+Import.lua
+
+Map.lua
+MapData.lua
+MapTiles.lua
+MapPointLayer.lua
+MapGather.lua
+MapHandyNotes.lua
+MapRareScanner.lua
+MapPlaces.lua
+MapGroup.lua
+MapSearch.lua
+MapQuestie.lua
+MapPins.lua
+MapLegend.lua
+MapCoordinates.lua
+MapMarkers.lua
+MapPreview.lua
+MapQuests.lua
+MapDebug.lua
+MapAddonDrawer.lua
+InstanceAnchors.lua
+MapInstancePosition.lua
+MapInstance.lua
+MapWindow.lua
+MapDock.lua
+MapOptions.lua
+
+QuestLog.lua
+QuestLogData.lua
+QuestLogList.lua
+QuestLogCard.lua
+QuestLogDetails.lua
+QuestLogWindow.lua
+QuestLogMapPanel.lua
+QuestLogOptions.lua
+
+Dungeons.lua
+DungeonLoot.lua
+DungeonLootPage.lua
+DungeonQuests.lua
+DungeonQuestsPage.lua
+DungeonList.lua
+DungeonPanel.lua

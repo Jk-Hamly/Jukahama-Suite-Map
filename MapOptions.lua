@@ -1,8 +1,7 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
 -- The icons whose size is a setting: a key of db.iconSizes, its name on the page and its tooltip.
 local ICON_SIZES = {
@@ -70,9 +69,10 @@ local function Confirm(text, onAccept)
   StaticPopup_ShowCustomGenericConfirmation({ text = text, callback = onAccept })
 end
 
--- Registers the map's page with the core options window.
+-- Registers the map's pages with the options window: the map itself, navigation, icons, and the
+-- player and group.
 function Module:RegisterOptionsPage()
-  local Options = Jukahama.Options
+  local Options = ns.Options
 
   -- Returns a function reading one setting (a key of db, or of db.iconSizes), so its control
   -- follows a profile change.
@@ -98,9 +98,10 @@ function Module:RegisterOptionsPage()
     end
   end
 
-  -- Builds the page the first time it is shown.
-  local function BuildPage(panel)
-    local metrics = Jukahama.Style.Map
+  -- Builds the map's own page (opening, look, underground, coordinates, window) the first time
+  -- it is shown.
+  local function BuildMapPage(panel)
+    local metrics = ns.Style.Map
     local layout = Options:CreateLayout(panel)
     Options:AddHeading(layout, L["Map"], "HEADING")
     -- The underground view and the legend's kinds are switched on the map itself (its round
@@ -113,13 +114,6 @@ function Module:RegisterOptionsPage()
     Options:AddCheckbox(layout, L["Open centred on me and following"], Get("followOnOpen"),
       SetChecked("followOnOpen"), L["Every opening centres the map on you and keeps you in "
         .. "the middle as you move, until you drag the map."])
-    Options:AddCheckbox(layout, L["Remember where the window was dragged"],
-      Get("rememberPosition"), SetChecked("rememberPosition"), L["The map opens where you "
-        .. "last dragged it by its title bar, instead of in the middle of the screen."])
-    Options:AddCheckbox(layout, L["Make room for panels beside the map"],
-      Get("shiftForPanels"), SetChecked("shiftForPanels"), L["A panel opening beside the "
-        .. "map (the quest log, the dungeons and raids) moves the map left by half its width, "
-        .. "and back as it closes."])
     local openZooms = metrics.OPEN_ZOOMS
     Options:AddStepSliders(layout, GetStopNames(openZooms), { {
       label = L["Zoom on the first opening"],
@@ -144,6 +138,44 @@ function Module:RegisterOptionsPage()
       metrics.FADE_OPACITY_MIN, metrics.FADE_OPACITY_MAX, Set("fadeOpacity"),
       L["How solid the map stays while you move, when fading while moving is on."])
 
+    Options:AddHeading(layout, L["Underground"], "HEADER")
+    Options:AddCheckbox(layout, L["Show caves and mines while in one"], Get("autoUnderground"),
+      SetChecked("autoUnderground"), L["Switches to the underground view by itself while you "
+        .. "are in a cave or mine, and back as you leave."])
+    Options:AddSlider(layout, L["Cave distance (%)"], Get("caveZoomPercent"),
+      metrics.CAVE_ZOOM_PERCENT_MIN, metrics.CAVE_ZOOM_PERCENT_MAX, Set("caveZoomPercent"),
+      L["How far zoomed out caves and mines still show in the underground view: higher shows "
+        .. "them further out."])
+
+    Options:AddHeading(layout, L["Coordinates"], "HEADER")
+    Options:AddCheckbox(layout, L["Show coordinates"], Get("showCoordinates"),
+      SetChecked("showCoordinates"), L["Shows your and the cursor's coordinates in the map's "
+        .. "bottom-left corner, under the zone's name."])
+    Options:AddSlider(layout, L["Decimal places"], Get("coordinateDecimals"), 0, 1,
+      Set("coordinateDecimals"), L["Coordinates to whole numbers (0) or to one decimal place "
+        .. "(1)."])
+
+    Options:AddHeading(layout, L["Window"], "HEADER")
+    Options:AddCheckbox(layout, L["Remember where the window was dragged"],
+      Get("rememberPosition"), SetChecked("rememberPosition"), L["The map opens where you "
+        .. "last dragged it by its title bar, instead of in the middle of the screen."])
+    Options:AddCheckbox(layout, L["Make room for panels beside the map"],
+      Get("shiftForPanels"), SetChecked("shiftForPanels"), L["A panel opening beside the "
+        .. "map (the quest log, the dungeons and raids) moves the map left by half its width, "
+        .. "and back as it closes."])
+    Options:AddButton(layout, L["Reset window size and position"], function()
+      self:ResetLayout()
+    end, L["Puts the map window back in the middle of the screen at its first size."])
+  end
+
+  -- Builds the navigation page (zoom, going to a place) the first time it is shown.
+  local function BuildNavigationPage(panel)
+    local metrics = ns.Style.Map
+    local layout = Options:CreateLayout(panel)
+    Options:AddHeading(layout, L["Navigation"], "HEADING")
+    Options:AddDescription(layout, L["How the map zooms, and how it takes you to a place you "
+      .. "search for or pick."])
+
     Options:AddHeading(layout, L["Zoom"], "HEADER")
     Options:AddSlider(layout, L["Zoom per wheel notch (%)"], Get("zoomStepPercent"),
       metrics.ZOOM_STEP_PERCENT_MIN, metrics.ZOOM_STEP_PERCENT_MAX, Set("zoomStepPercent"),
@@ -167,15 +199,31 @@ function Module:RegisterOptionsPage()
     Options:AddSlider(layout, L["Transition speed (%)"], Get("travelSpeed"),
       metrics.TRAVEL_SPEED_MIN, metrics.TRAVEL_SPEED_MAX, Set("travelSpeed"),
       L["How fast the map slides or flies to a place, in percent of the usual speed."])
+    Options:AddSlider(layout, L["Pulses on a found place"], Get("placePulseCount"),
+      metrics.PLACE_PULSE_COUNT_MIN, metrics.PLACE_PULSE_COUNT_MAX, Set("placePulseCount"),
+      L["How many rings land on a place you pick in the search, to catch the eye; 0 for none."])
+  end
 
-    Options:AddHeading(layout, L["Underground"], "HEADER")
-    Options:AddCheckbox(layout, L["Show caves and mines while in one"], Get("autoUnderground"),
-      SetChecked("autoUnderground"), L["Switches to the underground view by itself while you "
-        .. "are in a cave or mine, and back as you leave."])
-    Options:AddSlider(layout, L["Cave distance (%)"], Get("caveZoomPercent"),
-      metrics.CAVE_ZOOM_PERCENT_MIN, metrics.CAVE_ZOOM_PERCENT_MAX, Set("caveZoomPercent"),
-      L["How far zoomed out caves and mines still show in the underground view: higher shows "
-        .. "them further out."])
+  -- Builds the icons page (sizes, hiding as the map zooms out, tooltips, pins) the first time it
+  -- is shown.
+  local function BuildIconsPage(panel)
+    local metrics = ns.Style.Map
+    local layout = Options:CreateLayout(panel)
+    Options:AddHeading(layout, L["Icons"], "HEADING")
+    Options:AddDescription(layout, L["The map's icons: their size, when they hide as the map "
+      .. "zooms out, their tooltips, and your saved pins."])
+
+    Options:AddHeading(layout, L["Icon sizes"], "HEADER")
+    for _, icon in ipairs(ICON_SIZES) do
+      Options:AddSlider(layout, icon.label, GetIconSize(icon.key), metrics.ICON_SIZE_MIN,
+        metrics.ICON_SIZE_MAX, function(size)
+          self:SetIconSize(icon.key, size)
+        end, icon.tooltip)
+    end
+    Options:AddSlider(layout, L["Other addons' icons (%)"], Get("addonIconScale"),
+      metrics.ADDON_ICON_SCALE_MIN, metrics.ADDON_ICON_SCALE_MAX, Set("addonIconScale"),
+      L["The size of GatherMate2, HandyNotes and RareScanner icons on the map, in percent of "
+        .. "their own."])
 
     Options:AddHeading(layout, L["Hide when zoomed out past"], "HEADER")
     Options:AddDescription(layout, L["Each kind of marker hides once the map is zoomed out "
@@ -197,18 +245,8 @@ function Module:RegisterOptionsPage()
     end
     Options:AddStepSliders(layout, GetStopNames(stops), rows)
 
-    Options:AddHeading(layout, L["Icons"], "HEADER")
-    for _, icon in ipairs(ICON_SIZES) do
-      Options:AddSlider(layout, icon.label, GetIconSize(icon.key), metrics.ICON_SIZE_MIN,
-        metrics.ICON_SIZE_MAX, function(size)
-          self:SetIconSize(icon.key, size)
-        end, icon.tooltip)
-    end
-    Options:AddSlider(layout, L["Other addons' icons (%)"], Get("addonIconScale"),
-      metrics.ADDON_ICON_SCALE_MIN, metrics.ADDON_ICON_SCALE_MAX, Set("addonIconScale"),
-      L["The size of GatherMate2, HandyNotes and RareScanner icons on the map, in percent of "
-        .. "their own."])
-    Options:AddDropdown(layout, L["Tooltips"], function(_, root)
+    Options:AddHeading(layout, L["Tooltips"], "HEADER")
+    Options:AddDropdown(layout, L["Tooltip side"], function(_, root)
       for _, side in ipairs(TOOLTIP_SIDES) do
         root:CreateRadio(side.label, function(key)
           return self.db.tooltipSide == key
@@ -218,42 +256,6 @@ function Module:RegisterOptionsPage()
       end
     end, L["Which side of a map icon its tooltip shows on. Away from the screen's edge puts it "
       .. "on the side with more room."])
-    Options:AddSlider(layout, L["Pulses on a found place"], Get("placePulseCount"),
-      metrics.PLACE_PULSE_COUNT_MIN, metrics.PLACE_PULSE_COUNT_MAX, Set("placePulseCount"),
-      L["How many rings land on a place you pick in the search, to catch the eye; 0 for none."])
-
-    Options:AddHeading(layout, L["Your arrow's ring"], "HEADER")
-    Options:AddDescription(layout, L["When you or your group are off the part of the map on "
-      .. "show, your icons wait at its edge, pointing the way; zoomed far out, a ring marks your "
-      .. "arrow."])
-    Options:AddSlider(layout, L["Distance from the edge"], Get("edgeIconInset"),
-      metrics.EDGE_ICON_INSET_MIN, metrics.EDGE_ICON_INSET_MAX, Set("edgeIconInset"),
-      L["How far inside the map's edge the icons wait, in pixels."])
-    Options:AddSlider(layout, L["Player ring size (%)"], Get("playerRingSize"),
-      metrics.PLAYER_RING_SIZE_MIN, metrics.PLAYER_RING_SIZE_MAX, Set("playerRingSize"),
-      L["The gold ring round your arrow: the size of its inside, in percent of the arrow."])
-    Options:AddSlider(layout, L["Pointer size (%)"], Get("playerPointerSize"),
-      metrics.PLAYER_POINTER_SIZE_MIN, metrics.PLAYER_POINTER_SIZE_MAX, Set("playerPointerSize"),
-      L["The pointer on the ring, aimed at where you are, in percent of its own size."])
-    Options:AddSlider(layout, L["Pulse every (seconds)"], Get("pulseInterval"),
-      metrics.PLAYER_PULSE_INTERVAL_MIN, metrics.PLAYER_PULSE_INTERVAL_MAX, Set("pulseInterval"),
-      L["How often a ring pulses in towards your arrow to catch the eye."])
-    Options:AddCheckbox(layout, L["Pulse group members"], Get("groupPulse"),
-      SetChecked("groupPulse"), L["Each party or raid member's icon pulses every few seconds, "
-        .. "so they are easy to find."])
-
-    Options:AddHeading(layout, L["Coordinates"], "HEADER")
-    Options:AddCheckbox(layout, L["Show coordinates"], Get("showCoordinates"),
-      SetChecked("showCoordinates"), L["Shows your and the cursor's coordinates in the map's "
-        .. "bottom-left corner, under the zone's name."])
-    Options:AddSlider(layout, L["Decimal places"], Get("coordinateDecimals"), 0, 1,
-      Set("coordinateDecimals"), L["Coordinates to whole numbers (0) or to one decimal place "
-        .. "(1)."])
-
-    Options:AddHeading(layout, L["Window"], "HEADER")
-    Options:AddButton(layout, L["Reset window size and position"], function()
-      self:ResetLayout()
-    end, L["Puts the map window back in the middle of the screen at its first size."])
 
     Options:AddHeading(layout, L["Saved data"], "HEADER")
     Options:AddButton(layout, L["Remove all pins"], function()
@@ -271,5 +273,42 @@ function Module:RegisterOptionsPage()
       .. "as undiscovered; the next flight master you talk to notes them again."])
   end
 
-  Options:RegisterPage(self.name, L["Map"], BuildPage, Jukahama.Style.Options.NAV_ICONS.map)
+  -- Builds the player and group page (the arrow's ring, the icons at the map's edge, pulses) the
+  -- first time it is shown.
+  local function BuildPlayerPage(panel)
+    local metrics = ns.Style.Map
+    local layout = Options:CreateLayout(panel)
+    Options:AddHeading(layout, L["Player and Group"], "HEADING")
+    Options:AddDescription(layout, L["How you and your group are marked on the map."])
+
+    Options:AddHeading(layout, L["Your arrow's ring"], "HEADER")
+    Options:AddDescription(layout, L["Zoomed far out, a ring marks your arrow."])
+    Options:AddSlider(layout, L["Player ring size (%)"], Get("playerRingSize"),
+      metrics.PLAYER_RING_SIZE_MIN, metrics.PLAYER_RING_SIZE_MAX, Set("playerRingSize"),
+      L["The gold ring round your arrow: the size of its inside, in percent of the arrow."])
+    Options:AddSlider(layout, L["Pointer size (%)"], Get("playerPointerSize"),
+      metrics.PLAYER_POINTER_SIZE_MIN, metrics.PLAYER_POINTER_SIZE_MAX, Set("playerPointerSize"),
+      L["The pointer on the ring, aimed at where you are, in percent of its own size."])
+
+    Options:AddHeading(layout, L["Off the map's edge"], "HEADER")
+    Options:AddDescription(layout, L["When you or your group are off the part of the map on "
+      .. "show, your icons wait at its edge, pointing the way."])
+    Options:AddSlider(layout, L["Distance from the edge"], Get("edgeIconInset"),
+      metrics.EDGE_ICON_INSET_MIN, metrics.EDGE_ICON_INSET_MAX, Set("edgeIconInset"),
+      L["How far inside the map's edge the icons wait, in pixels."])
+
+    Options:AddHeading(layout, L["Pulses"], "HEADER")
+    Options:AddSlider(layout, L["Pulse every (seconds)"], Get("pulseInterval"),
+      metrics.PLAYER_PULSE_INTERVAL_MIN, metrics.PLAYER_PULSE_INTERVAL_MAX, Set("pulseInterval"),
+      L["How often a ring pulses in towards your arrow to catch the eye."])
+    Options:AddCheckbox(layout, L["Pulse group members"], Get("groupPulse"),
+      SetChecked("groupPulse"), L["Each party or raid member's icon pulses every few seconds, "
+        .. "so they are easy to find."])
+  end
+
+  local icons = ns.Style.Options.NAV_ICONS
+  Options:RegisterPage(self.name, L["Map"], BuildMapPage, icons.map)
+  Options:RegisterPage("MapNavigation", L["Navigation"], BuildNavigationPage, icons.navigation)
+  Options:RegisterPage("MapIcons", L["Icons"], BuildIconsPage, icons.icons)
+  Options:RegisterPage("MapPlayer", L["Player and Group"], BuildPlayerPage, icons.player)
 end

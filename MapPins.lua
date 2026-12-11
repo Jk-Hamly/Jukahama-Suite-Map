@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local debugprofilestop = debugprofilestop
 local floor, max, min = math.floor, math.max, math.min
@@ -99,7 +98,7 @@ local function LowerIconLevel(icon, info)
   -- A fixed level is the addon's own choice, for Blizzard's map; it goes back there later.
   info.originalLevel = icon:HasFixedFrameLevel() and level or nil
   info.level = layer:GetFrameLevel() + 1
-    + level % Jukahama.Style.Map.FRAME_LEVELS.ADDON_ICON_BAND
+    + level % ns.Style.Map.FRAME_LEVELS.ADDON_ICON_BAND
   SetIconLevel(icon, info.level)
 end
 
@@ -223,7 +222,7 @@ local function UpdateIcon(icon, info, isNear)
   end
   local isShown = isNear and drawnYardsPerPixel <= info.maxYardsPerPixel
     and drawnYardsPerPixel <= addonZoomLimit
-    and not ns.module.db.hiddenAddons[info.addon]
+    and not ns.map.db.hiddenAddons[info.addon]
   -- An icon fading out (or starting to) stays on its spot for the zoom too, rather than sliding
   -- away.
   if isShown or info.isShown or ns.PointLayer:IsFadingOut(icon) then
@@ -412,7 +411,7 @@ end
 -- Records the icons the shared copy of the library holds, in case some were added before its
 -- provider was hooked; its icon list also settles which of them remain.
 local function ReadSharedLibrary()
-  -- LibStub is the shared library loader other addons define; this suite embeds no libraries.
+  -- LibStub is the shared library loader other addons define; this addon embeds no libraries.
   local libStub = _G.LibStub
   local library = libStub and libStub(LIBRARY, true)
   if not library or type(library.worldmapPins) ~= "table" or not library.worldmapProvider then
@@ -451,7 +450,7 @@ end
 function Pins:Create(parent)
   layer = CreateFrame("Frame", nil, parent)
   layer:SetSize(1, 1)
-  layer:SetFrameLevel(parent:GetFrameLevel() + Jukahama.Style.Map.FRAME_LEVELS.ADDON_ICONS)
+  layer:SetFrameLevel(parent:GetFrameLevel() + ns.Style.Map.FRAME_LEVELS.ADDON_ICONS)
   -- Blizzard's map gives the library's icons back to it as it closes; take them over again.
   WorldMapFrame:HookScript("OnHide", QueueAllIcons)
 end
@@ -554,7 +553,7 @@ function Pins:Draw(camX, camY, yardsPerPixel, width, height, deadline)
     -(height / 2 - camY / yardsPerPixel))
   local isZoomChanged = yardsPerPixel ~= drawnYardsPerPixel
   drawnYardsPerPixel = yardsPerPixel
-  addonZoomLimit = ns.module:GetZoomLimit("addons")
+  addonZoomLimit = ns.map:GetZoomLimit("addons")
 
   -- The buckets touching the view, and one more all round.
   local halfWidth, halfHeight = width / 2 * yardsPerPixel, height / 2 * yardsPerPixel
@@ -642,7 +641,7 @@ end
 -- NPC or object's name too (words); else by that name.
 function Pins:AddSearchMarkers(add)
   for icon, info in pairs(infos) do
-    if info.x and info.addon and not ns.module.db.hiddenAddons[info.addon] and not icon.hidden then
+    if info.x and info.addon and not ns.map.db.hiddenAddons[info.addon] and not icon.hidden then
       local name, quest = ns.QuestieTooltips:GetIconName(icon)
       if quest then
         add(quest, info.addon, info.x, info.y, name)

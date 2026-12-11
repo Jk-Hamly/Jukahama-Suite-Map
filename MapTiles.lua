@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local floor = math.floor
 local format = string.format
@@ -7,7 +6,7 @@ local pairs = pairs
 local debugprofilestop = debugprofilestop
 local GetTime = GetTime
 
--- Draws MapGen's tiles (Jukahama_Suite_Map_Data/assets/map-asset-instructions.md, section 4).
+-- Draws MapGen's tiles (Jukahama_Map_Data/assets/map-asset-instructions.md, section 4).
 -- Each map's tiles at one level sit on a canvas frame at fixed spots in that level's pixels, so
 -- panning moves one canvas and zooming rescales it; textures are only made or released as tiles
 -- enter or leave the view.
@@ -35,7 +34,7 @@ local RANGE_TILE_SIZE = 512
 -- yards per pixel (at 50-100% size), or up to its Style.Map.LEVEL_MAX_YARDS_PER_PIXEL.
 local function PickLevel(map, yardsPerPixel)
   local levels = map.levels
-  local maxYards = Jukahama.Style.Map.LEVEL_MAX_YARDS_PER_PIXEL
+  local maxYards = ns.Style.Map.LEVEL_MAX_YARDS_PER_PIXEL
   for level = 0, #levels do
     if (maxYards[level] or levels[level].ypp * 2) > yardsPerPixel then
       return level
@@ -389,7 +388,7 @@ local function FillCanvasStep(renderer, canvas, index, viewStep, isMiddleOnly, d
   -- Only the opaque surface leaves the edges to the coarser level: caves drawn there from it
   -- look cut off beside the sharp middle, and their small tiles cost little over the whole view.
   if isMiddleOnly and layer.opaque then
-    local share = Jukahama.Style.Map.DETAIL_EDGE_SHARE
+    local share = ns.Style.Map.DETAIL_EDGE_SHARE
     local insetX, insetY = (x1 - x0) * share, (y1 - y0) * share
     x0, y0, x1, y1 = x0 + insetX, y0 + insetY, x1 - insetX, y1 - insetY
     margin = 0
@@ -407,7 +406,7 @@ function Tiles:Create(parent, keepsCoarsest)
   -- last draw (for the fade), and the cave tiles still fading in as they load.
   local renderer = { parent = parent, canvases = {}, mapStates = {}, isPending = false,
     keepsCoarsest = keepsCoarsest, brightness = 1, showsCaves = false, caveAlpha = 0,
-    fadingTiles = {}, caveMaxYardsPerPixel = Jukahama.Style.Map.CAVE_MAX_YARDS_PER_PIXEL }
+    fadingTiles = {}, caveMaxYardsPerPixel = ns.Style.Map.CAVE_MAX_YARDS_PER_PIXEL }
   -- Per map, by its index in Data.maps: the canvas at the level on show, the one below it while
   -- that one loads, the next coarser level's at the view's edges, and the coarsest under all.
   for i = 1, #ns.Data.maps do
@@ -492,7 +491,7 @@ end
 -- or hidden, and each cave tile in as it loads; sets every cave tile's alpha to both. Returns true
 -- while either fade is under way.
 local function UpdateCaveFades(renderer, yardsPerPixel, now)
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   renderer.showsCaves = yardsPerPixel <= renderer.caveMaxYardsPerPixel
   local elapsed = renderer.drawnAt and now - renderer.drawnAt or 0
   renderer.drawnAt = now

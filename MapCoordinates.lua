@@ -1,10 +1,10 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
+local L = ns.L
 
 local floor = math.floor
 local UnitPosition = UnitPosition
+local GetTime = GetTime
 
 -- Text over the map's bottom-left corner: the zone under the cursor with its level range, and the
 -- player's and the cursor's zone coordinates (0-100, as on Blizzard's zone maps).
@@ -25,6 +25,8 @@ local shownZone, shownZoneMap, shownPlayerX, shownPlayerY, shownCursorX, shownCu
 -- the cursor's atlas point. Asking the game makes new tables, so it is asked only on a change.
 local askedWorldX, askedWorldY, playerTenthsX, playerTenthsY
 local askedCursorX, askedCursorY, cursorZoneMap, cursorTenthsX, cursorTenthsY
+-- When the game was last asked: no more often than Style.Map.COORDINATES_SECONDS.
+local askedAt = 0
 -- The game's zone map ID -> its level range as shown before the zone's name ("[10-20] ", or ""
 -- without one).
 local levelTexts = {}
@@ -43,7 +45,7 @@ local function FormatTenths(x, y)
   if not x then
     return NO_VALUE
   end
-  return FORMATS[ns.module.db.coordinateDecimals]:format(x / PRECISION, y / PRECISION)
+  return FORMATS[ns.map.db.coordinateDecimals]:format(x / PRECISION, y / PRECISION)
 end
 
 -- Returns a zone map's level range as shown after its name, worked out once per map.
@@ -85,7 +87,7 @@ end
 -- Creates the text over parent's bottom-left corner: plain text, its font's shadow keeping it
 -- readable over the map. Returns the frame it is on.
 function Coordinates:Create(parent)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   -- A frame of its own only to draw above the tiles and other addons' icons.
   local panel = CreateFrame("Frame", nil, parent)
@@ -102,14 +104,20 @@ end
 -- the player's coordinates, and the cursor's at atlas point (cursorX, cursorY), or a dash for the
 -- cursor when cursorX is nil (off the map).
 function Coordinates:Update(cursorX, cursorY, zone)
+  -- Asking the game for a zone position makes a table, so while the player or the cursor moves
+  -- it is asked at most every COORDINATES_SECONDS; the text keeps the last answer between.
+  local now = GetTime()
+  local canAsk = now - askedAt >= ns.Style.Map.COORDINATES_SECONDS
   -- UnitPosition makes no table; without it (in an instance) the player's map is asked each time.
   local worldY, worldX = UnitPosition("player")
-  if not worldX or worldX ~= askedWorldX or worldY ~= askedWorldY then
-    askedWorldX, askedWorldY = worldX, worldY
+  if canAsk and (not worldX or worldX ~= askedWorldX or worldY ~= askedWorldY) then
+    askedWorldX, askedWorldY, askedAt = worldX, worldY, now
     playerTenthsX, playerTenthsY = ToTenths(GetPlayerZonePosition())
   end
   local playerX, playerY = playerTenthsX, playerTenthsY
-  if cursorX ~= askedCursorX or cursorY ~= askedCursorY then
+  -- Leaving the map shows the dash at once; it makes no table.
+  if (canAsk or not cursorX) and (cursorX ~= askedCursorX or cursorY ~= askedCursorY) then
+    askedAt = now
     askedCursorX, askedCursorY = cursorX, cursorY
     cursorZoneMap, cursorTenthsX, cursorTenthsY = nil, nil, nil
     if cursorX then
@@ -135,8 +143,8 @@ end
 -- Shows or hides the coordinates line (showCoordinates), and writes it again for the decimal
 -- places set.
 function Coordinates:ApplySettings()
-  local isShown = ns.module.db.showCoordinates
-  local metrics = Jukahama.Style.Map
+  local isShown = ns.map.db.showCoordinates
+  local metrics = ns.Style.Map
   coordinatesText:SetShown(isShown)
   -- The zone name takes the coordinates' place when they are hidden.
   zoneText:ClearAllPoints()

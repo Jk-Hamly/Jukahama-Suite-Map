@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local GameTooltip = GameTooltip
 local UnitName = UnitName
@@ -26,7 +25,7 @@ end
 -- PLAYER_PULSE_START_SCALE times its size while it fades in then out, as the player's ring
 -- pulses, repeating.
 local function CreatePulse(blip)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   local pulse = overlay:CreateTexture(nil, "ARTWORK")
   pulse:SetAtlas(Style.Atlases.GROUP_MEMBER)
@@ -64,14 +63,14 @@ end
 local function GetBlip(index)
   local blip = blips[index]
   if not blip then
-    local Style = Jukahama.Style
+    local Style = ns.Style
     blip = overlay:CreateTexture(nil, "OVERLAY")
     blip:SetAtlas(Style.Atlases.GROUP_MEMBER)
     blip.pulse = CreatePulse(blip)
-    local size = ns.module.db.iconSizes.groupMembers
+    local size = ns.map.db.iconSizes.groupMembers
     blip:SetSize(size, size)
-    blip.pulse:SetSize(size * Jukahama.Style.Map.GROUP_PULSE_SCALE,
-      size * Jukahama.Style.Map.GROUP_PULSE_SCALE)
+    blip.pulse:SetSize(size * ns.Style.Map.GROUP_PULSE_SCALE,
+      size * ns.Style.Map.GROUP_PULSE_SCALE)
     blips[index] = blip
   end
   return blip
@@ -112,8 +111,8 @@ end
 function Group:SetBlipSize(size)
   for _, blip in ipairs(blips) do
     blip:SetSize(size, size)
-    blip.pulse:SetSize(size * Jukahama.Style.Map.GROUP_PULSE_SCALE,
-      size * Jukahama.Style.Map.GROUP_PULSE_SCALE)
+    blip.pulse:SetSize(size * ns.Style.Map.GROUP_PULSE_SCALE,
+      size * ns.Style.Map.GROUP_PULSE_SCALE)
   end
 end
 
@@ -121,7 +120,7 @@ end
 -- when that is off the map, on the map's edge where the line from the middle to it leaves, so the
 -- icon points the way to its unit. Returns true when it is held on the edge.
 function Group:PlaceUnitIcon(icon, dx, dy, width, height)
-  local margin = icon:GetWidth() / 2 + ns.module.db.edgeIconInset
+  local margin = icon:GetWidth() / 2 + ns.map.db.edgeIconInset
   local halfWidth, halfHeight = width / 2 - margin, height / 2 - margin
   local absX, absY = math.abs(dx), math.abs(dy)
   local isOffMap = absX > halfWidth or absY > halfHeight
@@ -151,7 +150,7 @@ function Group:Update(camX, camY, yardsPerPixel, width, height)
       blip:Hide()
     end
     local pulse = blip.pulse
-    local isPulsing = x ~= nil and ns.module.db.groupPulse
+    local isPulsing = x ~= nil and ns.map.db.groupPulse
     pulse:SetShown(isPulsing)
     -- Hiding (the blip off the map, or the map closed) can stop the pulse: start it again.
     if isPulsing and not pulse.animation:IsPlaying() then

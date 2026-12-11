@@ -1,13 +1,12 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
+local L = ns.L
 
--- The map's debug panel (/juka debug-map), for checking MapGen's detail levels: a dropdown that
+-- The map's debug panel (/jmap debug-map), for checking MapGen's detail levels: a dropdown that
 -- forces one level at any zoom, and a read-out of the yards per pixel on show and the level
 -- drawn. It lasts for the session only; it is no setting.
 local Debug = {}
-ns.Debug = Debug
+ns.DebugPanel = Debug
 
 local panel, readout, dropdown
 -- The level picked in the dropdown, or nil for the level the zoom picks.
@@ -41,7 +40,7 @@ end
 -- Builds the panel over the bottom middle of parent (the map), hidden. onChosen(level) runs
 -- when a level is forced (nil: automatic again).
 function Debug:Create(parent, onChosen)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   local padding = metrics.SEARCH_PADDING
   onLevelChosen = onChosen

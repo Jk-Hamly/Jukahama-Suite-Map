@@ -1,8 +1,7 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
 local debugprofilestop = debugprofilestop
 local GameTooltip = GameTooltip
@@ -172,7 +171,7 @@ local function MakeDungeonNode(row)
   return { x = x, y = y, instanceMapID = row[4], name = row[5], minLevel = row[6],
     maxLevel = row[7], players = row[8], isRaid = isRaid, inside = row[9] or "",
     door = row[10] or "",
-    atlas = isRaid and Jukahama.Style.Map.RAID_ATLAS or Jukahama.Style.Map.DUNGEON_ATLAS }
+    atlas = isRaid and ns.Style.Map.RAID_ATLAS or ns.Style.Map.DUNGEON_ATLAS }
 end
 
 -- Makes a port node from a data row (its destinations are linked once all are made), or nil for
@@ -182,7 +181,7 @@ local function MakePortNode(row)
   if not x then
     return nil
   end
-  local icons = Jukahama.Style.Map.PORT_ICONS
+  local icons = ns.Style.Map.PORT_ICONS
   return { x = x, y = y, portKind = row[4], faction = row[5], to = row[6], isPort = true,
     atlas = icons[row[5]] or icons.N }
 end
@@ -240,7 +239,7 @@ local function Build(deadline)
   end
   local data = MapGenData and MapGenData.places
   if not data then
-    Jukahama:Debug("Map: the data addon has no Places.lua; no townsfolk or dungeons")
+    ns:Debug("Map: the data addon has no Places.lua; no townsfolk or dungeons")
     isBuilt = true
     return true
   end
@@ -294,13 +293,13 @@ local function IsTownsfolkShown(node, yardsPerPixel)
       return false
     end
   end
-  local icons = Jukahama.Style.Map.PLACE_ICONS
+  local icons = ns.Style.Map.PLACE_ICONS
   for _, kind in ipairs(kindOrder) do
     if node.kinds[kind.key] and (isFocus or shown[kind.key]
         and yardsPerPixel <= kind.zoomLimit) then
       local icon = icons[kind.key]
       node.atlas, node.texture = icon.atlas, icon.texture
-      node.texCoord = icon.texture and Jukahama.Style.Map.ICON_TEXCOORD or nil
+      node.texCoord = icon.texture and ns.Style.Map.ICON_TEXCOORD or nil
       return true
     end
   end
@@ -345,8 +344,8 @@ end
 local function OnPortClick(_, node)
   local destination = node.destinations[1]
   if destination then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
-    Module:ShowAtlasArea(destination.x, destination.y, Jukahama.Style.Map.SEARCH_POINT_YARDS)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
+    Module:ShowAtlasArea(destination.x, destination.y, ns.Style.Map.SEARCH_POINT_YARDS)
   end
 end
 
@@ -410,7 +409,7 @@ end
 -- A left-click on a dungeon entrance opens the dungeon's own map in the map window.
 local function OnDungeonClick(_, node, mouseButton)
   if mouseButton == "LeftButton" then
-    C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
+    C_Sound.PlaySound(ns.Style.ClickSounds.ON)
     Module:OpenDungeonMap(node)
   end
 end
@@ -515,7 +514,7 @@ end
 -- townsfolk and dungeon entrance. Each is found by its name, title, kinds and zone.
 function Places:GetSearchEntries()
   Build()
-  local yards = Jukahama.Style.Map.SEARCH_POINT_YARDS
+  local yards = ns.Style.Map.SEARCH_POINT_YARDS
   local entries = {}
   for _, node in ipairs(allNodes) do
     local name, words
@@ -545,7 +544,7 @@ function Places:Create(parent)
   IndexKinds()
   playerFaction = FACTION_LETTERS[UnitFactionGroup("player")] or NEUTRAL
   playerClass = select(2, UnitClass("player"))
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local size = Module.db.iconSizes.places
   -- The townsfolk's kinds each hide at their own group's zoom, so they are listed per zoom.
   townsfolkLayer = ns.PointLayer:Create(parent, metrics.FRAME_LEVELS.PLACES, {

@@ -1,12 +1,10 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Style = Jukahama.Style
+local L = ns.L
+local Style = ns.Style
 
-local Module = Jukahama:RegisterModule("Map", {
+local Module = ns:RegisterPart("Map", {
   defaults = {
-    enabled = true,
     -- Draws the cave view (dimmed surface with caves and mines) instead of the surface view. With
     -- autoUnderground on, set again each opening by whether the player is in a cave.
     underground = false,
@@ -47,8 +45,8 @@ local Module = Jukahama:RegisterModule("Map", {
     -- Switches to the cave view by itself while the player is in a cave.
     autoUnderground = true,
     -- Fades the map to fadeOpacity percent while the player moves.
-    fadeWhileMoving = true,
-    fadeOpacity = 50,
+    fadeWhileMoving = false,
+    fadeOpacity = 100,
     -- How bright the map's own art is drawn (its tiles, the sea, dungeon floor maps), in percent;
     -- markers and icons keep their own.
     brightness = 100,
@@ -65,19 +63,19 @@ local Module = Jukahama:RegisterModule("Map", {
       innkeepers = true,
       mailboxes = true,
       stableMasters = true,
-      guildMasters = false,
-      battlemasters = false,
+      guildMasters = true,
+      battlemasters = true,
       classTrainers = true,
       professionTrainers = true,
-      weaponMasters = true,
-      ridingTrainers = true,
+      weaponMasters = false,
+      ridingTrainers = false,
       petTrainers = false,
       otherClassTrainers = false,
       repair = true,
       ammo = true,
-      food = false,
-      reagents = false,
-      poisons = false,
+      food = true,
+      reagents = true,
+      poisons = true,
       tradeSupplies = false,
       weapons = false,
       armor = false,
@@ -90,12 +88,12 @@ local Module = Jukahama:RegisterModule("Map", {
     -- a continent; flight paths, ports and other addons' icons never (their addons' own limits
     -- still apply).
     hideZoom = {
-      travel = "never",
+      travel = "continent",
       dungeons = "continent",
       townsfolk = "town",
       trainers = "town",
       vendors = "town",
-      addons = "never",
+      addons = "region",
     },
     -- Off the map on show, the player and group icons are held this far inside its edge (pixels),
     -- and the player arrow gets a gold ring this big (percent of the arrow), whose pointer to the
@@ -134,7 +132,7 @@ local Module = Jukahama:RegisterModule("Map", {
     knownFlightPaths = {},
   },
 })
-ns.module = Module
+ns.map = Module
 
 -- Takes GameTooltip for an icon on the map, placed beside it, centred on it: on the side the
 -- tooltipSide setting picks ("auto": away from the nearer side of the screen).
@@ -146,7 +144,7 @@ function ns.SetTooltipOwner(owner)
       < UIParent:GetWidth() * UIParent:GetEffectiveScale() / 2
     side = isLeftHalf and "right" or "left"
   end
-  local gap = Jukahama.Style.Layout.SPACING
+  local gap = ns.Style.Layout.SPACING
   GameTooltip:SetOwner(owner, "ANCHOR_NONE")
   GameTooltip:ClearAllPoints()
   if side == "right" then
@@ -192,10 +190,10 @@ function Module:SetHideZoom(group, key)
   ns.QueueSettingsRefresh()
 end
 
--- Opens or closes the suite map, unless the game has the world map turned off.
+-- Opens or closes this map, unless the game has the world map turned off.
 function Module:ToggleWindow()
   if IsWorldMapDisabled() then
-    Jukahama:Debug("Map: the world map is turned off by a game rule")
+    ns:Debug("Map: the world map is turned off by a game rule")
     return
   end
   if self.window and self.window:IsShown() then
@@ -205,19 +203,24 @@ function Module:ToggleWindow()
   end
 end
 
--- True while the player is somewhere the suite map shows: on the world map, or in an instance
+-- True while the player is somewhere this map shows: on the world map, or in an instance
 -- (dungeon, raid) the map data has a floor map for, which the map shows in its instance view
 -- (MapInstance.lua). Elsewhere the world map keys and buttons stay Blizzard's: leaving its
 -- binding in place, rather than opening its map from addon code, keeps its map untainted.
-local function IsOnSuiteMap()
+local function IsOnAddonMap()
   return ns.Data:GetUnitPosition("player") ~= nil or ns.Instance:IsAvailable()
 end
 
 -- Something else opened Blizzard's map through ToggleWorldMap (the minimap's zone button, the
 -- micro menu): close it and toggle ours. The quest log opens through ToggleQuestLog instead,
--- which this module leaves alone. Where the suite map has nothing to show, Blizzard's stays.
+-- which this addon leaves alone. Where this map has nothing to show, Blizzard's stays.
+-- When Blizzard's map last closed (GetTime, the same all through one frame).
+local blizzardMapHiddenAt
+
 local function OnBlizzardMapToggled()
-  if not IsOnSuiteMap() then
+  -- The toggle closed Blizzard's own map (opened another way, such as the quest tracker): that
+  -- is all it did, so this map stays as it is.
+  if not IsOnAddonMap() or blizzardMapHiddenAt == GetTime() then
     return
   end
   if WorldMapFrame:IsShown() then
@@ -227,7 +230,7 @@ local function OnBlizzardMapToggled()
 end
 
 -- A map pin shared in chat was clicked: Blizzard has made it the waypoint and opened its map on
--- it. Where the suite map shows that spot, close Blizzard's and open ours there instead.
+-- it. Where this map shows that spot, close Blizzard's and open ours there instead.
 local function OnBlizzardMapOpenedToWaypoint()
   local waypoint = C_Map.GetUserWaypoint()
   if not waypoint then
@@ -235,7 +238,7 @@ local function OnBlizzardMapOpenedToWaypoint()
   end
   local x, y = ns.Data:GetMapPositionAtlas(waypoint.uiMapID, waypoint.position)
   if not x then
-    Jukahama:Debug("Map: a shared pin is off the suite map; Blizzard's map shows it")
+    ns:Debug("Map: a shared pin is off this map; Blizzard's map shows it")
     return
   end
   if WorldMapFrame:IsShown() then
@@ -248,6 +251,9 @@ end
 -- other addons' icons if that did not start at load.
 local function TakeOverWorldMap()
   hooksecurefunc("ToggleWorldMap", OnBlizzardMapToggled)
+  WorldMapFrame:HookScript("OnHide", function()
+    blizzardMapHiddenAt = GetTime()
+  end)
   hooksecurefunc("OpenMapToUserWaypoint", OnBlizzardMapOpenedToWaypoint)
   ns.Pins:Watch()
   ns.RareScanner:Watch()
@@ -256,8 +262,6 @@ end
 -- Brings settings saved by older versions up to date, in this profile (at login and after a
 -- profile change).
 function Module:PrepareSettings()
-  -- Always on, with no switch (CLAUDE.md section 7): this undoes one set before.
-  self.db.enabled = true
   -- Undiscovered flight paths briefly had a toggle of their own; they share "flightPaths" now.
   self.db.legend.undiscoveredFlightPaths = nil
   -- Group members' icons were made smaller; a size never changed from the old default follows.
@@ -276,15 +280,15 @@ function Module:OnProfileChanged()
   self:ApplyProfileSettings()
 end
 
--- Registers this module's options page, and starts watching the icons other addons put on
+-- Registers this part's settings page, and starts watching the icons other addons put on
 -- Blizzard's map: now, while this addon loads, so addons loading later are seen from the start.
 function Module:OnInitialize()
-  Jukahama:RegisterCommand("debug-map", L["Show or hide the map's debug panel."], function()
+  ns:RegisterCommand("debug-map", L["Show or hide the map's debug panel."], function()
     self:ToggleMapDebug()
   end)
   self:PrepareSettings()
   self:RegisterOptionsPage()
-  if self.db.enabled and C_AddOns.IsAddOnLoaded(BLIZZARD_MAP_ADDON) then
+  if C_AddOns.IsAddOnLoaded(BLIZZARD_MAP_ADDON) then
     ns.Pins:Watch()
   end
 end
@@ -294,9 +298,9 @@ function Module:OnEnable()
   ns.Data:Initialize()
   ns.Legend:Watch()
   -- The map key opens this map while the player is on it; in instances it stays Blizzard's.
-  Jukahama.Bindings:TakeOver(MAP_BINDING, "Map", function()
+  ns.Bindings:TakeOver(MAP_BINDING, "Map", function()
     Module:ToggleWindow()
-  end, IsOnSuiteMap)
+  end, IsOnAddonMap)
   if C_AddOns.IsAddOnLoaded(BLIZZARD_MAP_ADDON) then
     TakeOverWorldMap()
   end

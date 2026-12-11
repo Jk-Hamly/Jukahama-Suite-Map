@@ -1,7 +1,6 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
+local L = ns.L
 
 -- A search panel floating over the map's top-left corner: type a few letters of a place name, of
 -- a townsfolk's name, title or trade (MapPlaces.lua), or of another addon's marker that has a name
@@ -85,7 +84,7 @@ local function GetMarkerEntries()
     return markerEntries
   end
   markerEntries = {}
-  local yards = Jukahama.Style.Map.SEARCH_POINT_YARDS
+  local yards = ns.Style.Map.SEARCH_POINT_YARDS
   local function Add(name, addon, x, y, words)
     local shown = L["%s (%s)"]:format(name, addon)
     markerEntries[#markerEntries + 1] = { name = shown,
@@ -169,7 +168,7 @@ function Search:Resort()
     return
   end
   local x, y = getOrigin()
-  local moved = Jukahama.Style.Map.SEARCH_RESORT_YARDS
+  local moved = ns.Style.Map.SEARCH_RESORT_YARDS
   if math.abs(x - originX) < moved and math.abs(y - originY) < moved then
     return
   end
@@ -195,7 +194,7 @@ end
 -- atlas point the nearest townsfolk are found from, and true when that is the player (whose
 -- distance to each is then shown). Returns the panel.
 function Search:Create(parent, select, origin)
-  local Style = Jukahama.Style
+  local Style = ns.Style
   local metrics = Style.Map
   getOrigin = origin
   panel = Style:CreateSuggestionSearch(parent, metrics.SEARCH_PADDING,

@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local C_Navigation, C_SuperTrack = C_Navigation, C_SuperTrack
 local GetTime, issecretvalue = GetTime, issecretvalue
@@ -18,21 +17,9 @@ local abs, max, sqrt = math.abs, math.max, math.sqrt
 local InstancePosition = {}
 ns.InstancePosition = InstancePosition
 
--- Flight masters (TaxiNodes ID, north, west, height) from WoW Forever's TaxiNodes table (build
--- 1.60.1.71139, as CSV from wago.tools; Blizzard's game data), spread wide and high so the fit
--- holds in every direction.
-local ANCHORS = {
-  { 27, 8643.6, 841.0, 23.3 }, -- Rut'theran Village, Teldrassil
-  { 39, -7224.0, -3734.6, 8.4 }, -- Gadgetzan, Tanaris
-  { 41, -4373.8, 3338.6, 12.3 }, -- Feathermoon, Feralas
-  { 52, 6799.2, -4742.4, 701.5 }, -- Everlook, Winterspring
-  { 559, 5283.2, -3306.7, 1658.9 }, -- Summit of Eternity, Mount Hyjal
-  { 79, -6113.8, -1142.7, -187.6 }, -- Marshal's Refuge, Un'Goro Crater
-  { 23, 1677.6, -4315.7, 61.2 }, -- Orgrimmar, Durotar
-  { 38, -1767.6, 3263.9, 4.9 }, -- Shadowprey Village, Desolace
-  { 22, -1197.2, 29.7, 176.9 }, -- Thunder Bluff, Mulgore
-  { 3242, 4393.5, -2836.4, 1108.1 }, -- Tainted Foothills, Mount Hyjal
-}
+-- Flight masters (TaxiNodes ID, north, west, height), generated from the game's TaxiNodes table
+-- into InstanceAnchors.lua (tools/build_instance_anchors.py, where the set is chosen).
+local ANCHORS = ns.INSTANCE_ANCHORS
 local TAXI_NODE = Enum.SuperTrackingMapPinType.TaxiNode
 -- Seconds after pointing at a flight master before its distance counts (the game takes a frame
 -- or so to measure it), and after which it is given up.
@@ -157,6 +144,10 @@ local function FitPosition(now, seedNorth, seedWest, seedHeight)
   end
   if count < MIN_READINGS then
     north = nil
+    -- Once a round, so the debug log shows the finder runs but its readings are lost.
+    if index == 1 then
+      ns:Debug(("Map: instance position needs %d distances, has %d"):format(MIN_READINGS, count))
+    end
     return
   end
   local x, y, z, fitMisfit = InstancePosition.Fit(count, north or seedNorth, west or seedWest,
@@ -164,9 +155,33 @@ local function FitPosition(now, seedNorth, seedWest, seedHeight)
   north, west, height, misfit = x, y, z, fitMisfit
   -- Once a round of every flight master, so the debug log can show whether it holds.
   if x and index == 1 then
-    Jukahama:Debug(("Map: instance position %.1f north, %.1f west, %.1f high, misfit %.1f from "
+    ns:Debug(("Map: instance position %.1f north, %.1f west, %.1f high, misfit %.1f from "
       .. "%d distances"):format(x, y, z, fitMisfit, count))
   end
+end
+
+-- True when the tracked map pin is one of the finder's own flight masters.
+local function IsAnchorPin(pinType, pinID)
+  if Readable(pinType) ~= TAXI_NODE then
+    return false
+  end
+  pinID = Readable(pinID)
+  for _, anchor in ipairs(ANCHORS) do
+    if anchor[1] == pinID then
+      return true
+    end
+  end
+  return false
+end
+
+-- True when the game tracks a quest, content, a vignette or the user waypoint (a map pin is
+-- checked by the caller): something the player or another addon chose.
+local function IsTrackingOther()
+  local quest = Readable(C_SuperTrack.GetSuperTrackedQuestID())
+  local contentType = C_SuperTrack.GetSuperTrackedContent()
+  return (quest ~= nil and quest ~= 0) or contentType ~= nil
+    or C_SuperTrack.GetSuperTrackedVignette() ~= nil
+    or C_SuperTrack.IsSuperTrackingUserWaypoint()
 end
 
 -- Keeps the player's own super-tracking aside.
@@ -210,13 +225,19 @@ local function SwitchAnchor(now)
   end
 end
 
+-- True while the finder points the navigation at flight masters: the super-tracking changes it
+-- makes (several a second) are its own, not the player's.
+function InstancePosition:IsRunning()
+  return isRunning
+end
+
 -- Stops for now: the player's own super-tracking back, the distances forgotten.
 function InstancePosition:Stop()
   if not isRunning then
     return
   end
   isRunning = false
-  ns.module:UnregisterEvent("PLAYER_LOGOUT")
+  ns.map:UnregisterEvent("PLAYER_LOGOUT")
   RestoreTracking()
   wipe(distances)
   wipe(readAt)
@@ -237,16 +258,21 @@ function InstancePosition:Update(seedNorth, seedWest, seedHeight)
     isRunning = true
     KeepTracking()
     -- A /reload or logout must not leave a flight master tracked.
-    ns.module:RegisterEvent("PLAYER_LOGOUT", OnLogout)
+    ns.map:RegisterEvent("PLAYER_LOGOUT", OnLogout)
     SwitchAnchor(now)
     return
   end
   local waited = now - switchedAt
-  local _, pinID = C_SuperTrack.GetSuperTrackedMapPin()
+  local pinType, pinID = C_SuperTrack.GetSuperTrackedMapPin()
   local distance = Readable(C_Navigation.GetDistance())
   if Readable(pinID) ~= ANCHORS[index][1] then
-    -- Something else tracked meanwhile (the player, another addon): not this flight master's.
+    -- Not this flight master's distance. When the player or another addon tracked something
+    -- meanwhile, that is what is given back when the finder stops; another of the finder's own
+    -- flight masters (a switch the game has not made yet), or nothing at all, is not.
     readAt[index] = nil
+    if pinType and not IsAnchorPin(pinType, pinID) or not pinType and IsTrackingOther() then
+      KeepTracking()
+    end
   elseif waited >= SETTLE_SECONDS and distance and distance > 0 and distance ~= distanceBefore then
     distances[index], readAt[index] = distance, now
   elseif waited <= GIVE_UP_SECONDS then

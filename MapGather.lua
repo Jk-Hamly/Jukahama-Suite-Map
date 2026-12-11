@@ -1,5 +1,4 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
 local debugprofilestop = debugprofilestop
 local GameTooltip = GameTooltip
@@ -104,7 +103,10 @@ local function Collect(GatherMate, deadline)
     isDirty = false
     listing = coroutine.create(ListAll)
   end
-  listing = ns.PointLayer:ResumeTask(listing, deadline, GatherMate)
+  -- Cleared first: a plugin's error is raised again, and must not be retried every frame.
+  local task = listing
+  listing = nil
+  listing = ns.PointLayer:ResumeTask(task, deadline, GatherMate)
 end
 
 -- Names a node in a tooltip.
@@ -119,7 +121,7 @@ end
 
 -- True while the legend shows GatherMate2's nodes.
 local function IsAddonShown()
-  return not ns.module.db.hiddenAddons[Gather.ADDON]
+  return not ns.map.db.hiddenAddons[Gather.ADDON]
 end
 
 -- True when GatherMate2 is loaded with world map icons on, so the legend offers its filter.
@@ -144,19 +146,19 @@ function Gather:Draw(camX, camY, yardsPerPixel, width, height, deadline)
     layer:Hide()
     return
   end
-  local size = Jukahama.Style.Map.GATHER_NODE_SIZE * (GatherMate.db.profile.scale or 1)
-    * ns.module.db.addonIconScale / 100
+  local size = ns.Style.Map.GATHER_NODE_SIZE * (GatherMate.db.profile.scale or 1)
+    * ns.map.db.addonIconScale / 100
   if size ~= layer.size then
     layer:SetSize(size)
   end
-  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.module:GetZoomLimit("addons")))
+  layer:SetMaxYardsPerPixel(math.min(MAX_YARDS_PER_PIXEL, ns.map:GetZoomLimit("addons")))
   layer:Draw(camX, camY, yardsPerPixel, width, height, deadline)
 end
 
 -- Creates the nodes' layer on the map, above the tiles and below the game's places.
 function Gather:Create(parent)
-  layer = ns.PointLayer:Create(parent, Jukahama.Style.Map.FRAME_LEVELS.GATHER_NODES, {
-    size = Jukahama.Style.Map.GATHER_NODE_SIZE, maxYardsPerPixel = MAX_YARDS_PER_PIXEL,
+  layer = ns.PointLayer:Create(parent, ns.Style.Map.FRAME_LEVELS.GATHER_NODES, {
+    size = ns.Style.Map.GATHER_NODE_SIZE, maxYardsPerPixel = MAX_YARDS_PER_PIXEL,
     onEnter = OnNodeEnter,
   })
 end

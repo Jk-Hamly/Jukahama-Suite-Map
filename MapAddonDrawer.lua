@@ -1,7 +1,6 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
+local L = ns.L
 
 -- A drawer on the map holding the buttons other addons put on Blizzard's world map (Questie's and
 -- RareScanner's, through the Krowi world map buttons library; ForeverDungeonJournal's), so their
@@ -21,9 +20,15 @@ local borrowed, saved = {}, {}
 local isPlacing = false
 local hookedButtons = {}
 
+-- The set GetBlizzardFrames made, kept until Blizzard's map opens (it may add frames then).
+local blizzardFramesCache
+
 -- Returns the set of frames Blizzard's map code owns: its overlay frames, and the frames it keeps
--- as fields (BorderFrame, NavBar...).
+-- as fields (BorderFrame, NavBar...). Walking the map's fields is slow, so the set is kept.
 local function GetBlizzardFrames()
+  if blizzardFramesCache then
+    return blizzardFramesCache
+  end
   local frames = {}
   for _, overlay in ipairs(WorldMapFrame.overlayFrames or {}) do
     frames[overlay] = true
@@ -35,6 +40,7 @@ local function GetBlizzardFrames()
       end
     end
   end
+  blizzardFramesCache = frames
   return frames
 end
 
@@ -81,7 +87,7 @@ local function IsBlizzardFrame(frame, blizzardFrames)
 end
 
 -- Returns true for another addon's button on Blizzard's map that the drawer should borrow, else
--- false and why not (for /juka debug), or nothing for frames that are no buttons at all.
+-- false and why not (for /jmap debug), or nothing for frames that are no buttons at all.
 local function IsAddonButton(frame, blizzardFrames)
   local objectType = frame:GetObjectType()
   if frame == panel or objectType ~= "Button" and objectType ~= "DropdownButton" then
@@ -101,7 +107,7 @@ end
 
 -- Anchors a borrowed button in its cell of the drawer.
 local function Place(button, index)
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local columns = metrics.ADDON_DRAWER_COLUMNS
   local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
   local cell = metrics.ADDON_DRAWER_CELL_SIZE
@@ -138,7 +144,7 @@ end
 
 -- Sizes the drawer to its buttons, and shows its launcher only while it has some.
 local function Layout()
-  local metrics = Jukahama.Style.Map
+  local metrics = ns.Style.Map
   local count = #borrowed
   local columns = math.min(count, metrics.ADDON_DRAWER_COLUMNS)
   local rows = math.ceil(count / metrics.ADDON_DRAWER_COLUMNS)
@@ -160,10 +166,10 @@ function Drawer:Borrow()
   for _, frame in ipairs(GetCandidates()) do
     local isTaken, whyNot = IsAddonButton(frame, blizzardFrames)
     if whyNot then
-      Jukahama:Debug(("Map: the drawer left %s (%s)"):format(frame:GetDebugName(), whyNot))
+      ns:Debug(("Map: the drawer left %s (%s)"):format(frame:GetDebugName(), whyNot))
     end
     if isTaken then
-      Jukahama:Debug(("Map: the drawer took %s"):format(frame:GetDebugName()))
+      ns:Debug(("Map: the drawer took %s"):format(frame:GetDebugName()))
       Save(frame)
       borrowed[#borrowed + 1] = frame
       if not hookedButtons[frame] then
@@ -200,15 +206,15 @@ function Drawer:Return()
   Layout()
 end
 
--- Opens or closes the drawer, with the suite's on and off click sounds.
+-- Opens or closes the drawer, with the on and off click sounds.
 local function OnLauncherClick()
   local isShown = not panel:IsShown()
   -- One menu open on the map at a time: opening this closes any other.
   if isShown then
-    Jukahama.Style:ClosePopupsIn(panel:GetParent())
+    ns.Style:ClosePopupsIn(panel:GetParent())
   end
   panel:SetShown(isShown)
-  local sounds = Jukahama.Style.ClickSounds
+  local sounds = ns.Style.ClickSounds
   C_Sound.PlaySound(isShown and sounds.ON or sounds.OFF)
 end
 
@@ -217,19 +223,19 @@ end
 -- factory, below anchor; the map may move it). getMapID() returns the game's map for the zone
 -- the map shows. Returns the launcher.
 function Drawer:Create(parent, anchor, makeButton, getMapID)
-  launcher = makeButton(Jukahama.Style.Map.ADDON_DRAWER_ICON, L["Other addons' map buttons"],
+  launcher = makeButton(ns.Style.Map.ADDON_DRAWER_ICON, L["Other addons' map buttons"],
     anchor)
   launcher:SetScript("OnClick", OnLauncherClick)
-  panel = CreateFrame("Frame", nil, parent, Jukahama.Style.Templates.FLOATING_PANEL)
-  panel:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMLEFT", -Jukahama.Style.Layout.SPACING, 0)
+  panel = CreateFrame("Frame", nil, parent, ns.Style.Templates.FLOATING_PANEL)
+  panel:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMLEFT", -ns.Style.Layout.SPACING, 0)
   -- Closed with the map.
-  Jukahama.Style:RegisterPopup(panel)
-  panel:SetFrameLevel(launcher:GetFrameLevel() + Jukahama.Style.Map.PANEL_LEVEL_OFFSET)
+  ns.Style:RegisterPopup(panel)
+  panel:SetFrameLevel(launcher:GetFrameLevel() + ns.Style.Map.PANEL_LEVEL_OFFSET)
   -- Clicks on the drawer must not start a pan of the map below.
   panel:EnableMouse(true)
   panel:Hide()
   -- Left open with the pointer away, it closes by itself.
-  Jukahama.Style:AutoClose(panel, launcher)
+  ns.Style:AutoClose(panel, launcher)
   -- Borrowed buttons ask their parent which map is shown, as Blizzard's map answers it
   -- (RareScanner's builds its menu and zone filters for it): the zone this map shows.
   function panel:GetMapID()
@@ -237,6 +243,7 @@ function Drawer:Create(parent, anchor, makeButton, getMapID)
   end
   -- Blizzard's map opening (the quest log, another addon) gets its buttons back at once.
   WorldMapFrame:HookScript("OnShow", function()
+    blizzardFramesCache = nil
     Drawer:Return()
   end)
   Layout()

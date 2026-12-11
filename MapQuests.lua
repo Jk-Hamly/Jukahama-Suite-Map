@@ -1,8 +1,7 @@
 local addonName, ns = ...
-local Jukahama = Jukahama
 
-local L = Jukahama.L
-local Module = ns.module
+local L = ns.L
+local Module = ns.map
 
 local GameTooltip = GameTooltip
 
@@ -13,7 +12,6 @@ local Quests = {}
 ns.Quests = Quests
 
 local QUESTIE_ADDON = "Questie"
-local QUEST_LOG_MODULE = "QuestLog"
 -- The events that move, add or remove quest markers, followed while the map is open.
 local QUEST_EVENTS = { "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE" }
 
@@ -76,12 +74,11 @@ local function OnMarkerLeave(button)
   end
 end
 
--- A right-click opens the quest in the Jukahama quest log, when it is loaded (a soft link).
--- Left-clicks are Blizzard's: they track and focus the quest.
+-- A right-click opens the quest in the addon's quest log. Left-clicks are Blizzard's: they
+-- track and focus the quest.
 local function OnMarkerClick(button, mouseButton)
-  local questLog = Jukahama:GetModule(QUEST_LOG_MODULE)
-  if mouseButton == "RightButton" and questLog and questLog.isEnabled then
-    questLog:OpenWindow(button:GetQuestID())
+  if mouseButton == "RightButton" then
+    ns.questLog:OpenWindow(button:GetQuestID())
   end
 end
 
@@ -178,7 +175,7 @@ function Quests:Create(parent)
   end
   layer = CreateFrame("Frame", nil, parent)
   layer:SetSize(1, 1)
-  layer:SetFrameLevel(parent:GetFrameLevel() + Jukahama.Style.Map.FRAME_LEVELS.QUESTS)
+  layer:SetFrameLevel(parent:GetFrameLevel() + ns.Style.Map.FRAME_LEVELS.QUESTS)
   EventRegistry:RegisterCallback("SetHighlightedQuestPOI", OnHighlightedQuestChanged, Quests)
   EventRegistry:RegisterCallback("ClearHighlightedQuestPOI", OnHighlightedQuestChanged, Quests)
 end
